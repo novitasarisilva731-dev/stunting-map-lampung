@@ -121,142 +121,87 @@ elif halaman == "Data Stunting":
 # Peta Wilayah
 elif halaman == "Peta Wilayah":
 
-    import requests
-    import plotly.express as px
-
     st.title("Peta Persebaran Stunting Provinsi Lampung")
 
-    st.subheader("Peta Kategori Stunting Hasil K-Means")
+    # Koordinat perkiraan pusat kabupaten/kota
+    koordinat = {
+        "Lampung Barat": [-5.00, 104.08],
+        "Lampung Utara": [-4.82, 104.88],
+        "Way Kanan": [-4.50, 104.54],
+        "Tanggamus": [-5.48, 104.62],
+        "Lampung Tengah": [-4.80, 105.30],
+        "Pesisir Barat": [-5.19, 103.94],
+        "Pringsewu": [-5.36, 104.97],
+        "Lampung Timur": [-5.11, 105.68],
+        "Bandar Lampung": [-5.43, 105.26],
+        "Tulang Bawang Barat": [-4.43, 105.05],
+        "Lampung Selatan": [-5.56, 105.55],
+        "Pesawaran": [-5.39, 105.05],
+        "Tulang Bawang": [-4.25, 105.55],
+        "Metro": [-5.12, 105.30],
+        "Mesuji": [-4.00, 105.35]
+    }
 
-    # Mengambil batas wilayah kabupaten/kota dari BIG
-    @st.cache_data(ttl=86400)
-    def ambil_geojson():
-        url = (
-            "https://geoservices.big.go.id/rbi/rest/services/"
-            "BATASWILAYAH/BATAS_KABKOTA_AR/MapServer/0/query"
-        )
+    df_peta = df.copy()
 
-        params = {
-            "where": (
-                "WADMPR='Lampung' "
-                "AND WADMKC IS NULL "
-                "AND WADMKD IS NULL"
-            ),
-            "outFields": "WADMKK,WADMPR",
-            "returnGeometry": "true",
-            "outSR": "4326",
-            "f": "geojson"
-        }
+    df_peta["latitude"] = df_peta["kabupaten_kota"].map(
+        lambda x: koordinat[x][0]
+    )
 
-        response = requests.get(
-            url, params=params, timeout=60
-        )
-        response.raise_for_status()
+    df_peta["longitude"] = df_peta["kabupaten_kota"].map(
+        lambda x: koordinat[x][1]
+    )
 
-        hasil = response.json()
+    # Warna berdasarkan kategori K-Means
+    warna = {
+        "Rendah": "#2ecc71",
+        "Sedang": "#f1c40f",
+        "Tinggi": "#e74c3c"
+    }
 
-        if "features" not in hasil:
-            raise ValueError("Data batas wilayah tidak ditemukan.")
+    df_peta["warna"] = df_peta["Kategori"].map(warna)
 
-        return hasil
+    st.subheader("Peta Interaktif Persebaran Stunting")
 
-    # Menyamakan nama wilayah
-    def normalisasi_nama(nama):
-        nama = str(nama).strip()
+    st.write(
+        "Titik menunjukkan lokasi perkiraan pusat "
+        "masing-masing kabupaten/kota."
+    )
 
-        for awalan in ["Kabupaten ", "Kota "]:
-            if nama.startswith(awalan):
-                nama = nama[len(awalan):]
+    st.map(
+        df_peta,
+        latitude="latitude",
+        longitude="longitude",
+        color="warna",
+        size=100,
+        zoom=7
+    )
 
-        return nama
+    st.subheader("Keterangan Kategori")
 
-    try:
-        geojson = ambil_geojson()
+    st.markdown("""
+    🟢 Rendah
 
-        # Menambahkan nama singkat pada setiap wilayah
-        for fitur in geojson["features"]:
-            nama = fitur["properties"].get("WADMKK", "")
-            fitur["properties"]["nama_singkat"] = (
-                normalisasi_nama(nama)
-            )
+    🟡 Sedang
 
-        df_peta = df.copy()
+    🔴 Tinggi
+    """)
 
-        df_peta["nama_peta"] = (
-            df_peta["kabupaten_kota"].apply(normalisasi_nama)
-        )
+    st.subheader("Data Persebaran Stunting")
 
-        warna = {
-            "Rendah": "#2ecc71",
-            "Sedang": "#f1c40f",
-            "Tinggi": "#e74c3c"
-        }
+    st.dataframe(
+        df_peta[
+            ["kabupaten_kota",
+             kolom_tahun[-1],
+             "Kategori"]
+        ],
+        use_container_width=True,
+        hide_index=True
+    )
 
-        fig = px.choropleth_mapbox(
-            df_peta,
-            geojson=geojson,
-            locations="nama_peta",
-            featureidkey="properties.nama_singkat",
-            color="Kategori",
-            color_discrete_map=warna,
-            hover_name="kabupaten_kota",
-            hover_data={
-                "Kategori": True,
-                kolom_tahun[-1]: True,
-                "nama_peta": False
-            },
-            mapbox_style="carto-positron",
-            center={
-                "lat": -4.9,
-                "lon": 105.0
-            },
-            zoom=6,
-            opacity=0.75
-        )
+    st.subheader("Jumlah Wilayah Setiap Cluster")
 
-        fig.update_layout(
-            height=650,
-            margin={
-                "r": 0,
-                "t": 10,
-                "l": 0,
-                "b": 0
-            },
-            legend_title_text="Kategori Stunting"
-        )
-
-        st.plotly_chart(
-            fig,
-            use_container_width=True
-        )
-
-        st.subheader("Keterangan Kategori")
-
-        st.markdown("""
-        🟢 **Rendah**
-
-        🟡 **Sedang**
-
-        🔴 **Tinggi**
-        """)
-
-        st.subheader("Data Persebaran Stunting")
-
-        st.dataframe(
-            df_peta[
-                ["kabupaten_kota", kolom_tahun[-1], "Kategori"]
-            ],
-            use_container_width=True,
-            hide_index=True
-        )
-
-        st.subheader("Jumlah Wilayah Setiap Cluster")
-
-        st.bar_chart(df_peta["Kategori"].value_counts())
-
-    except Exception as e:
-        st.error("Peta belum berhasil ditampilkan.")
-        st.write("Keterangan kesalahan:", str(e))
+    st.bar_chart(df_peta["Kategori"].value_counts())
 # Hasil Penelitian
 elif halaman == "Hasil Penelitian":
     st.title("Hasil Penelitian K-Means Clustering")
