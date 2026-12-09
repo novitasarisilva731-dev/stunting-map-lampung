@@ -120,22 +120,88 @@ elif halaman == "Data Stunting":
 
 # Peta Wilayah
 elif halaman == "Peta Wilayah":
-    st.title("Pengelompokan Wilayah Stunting")
 
-    st.info(
-        "Berikut tabel kategori hasil pengelompokan K-Means. "
-        "Peta geografis interaktif akan ditambahkan setelah "
-        "koordinat wilayah tersedia."
+    st.title("Peta Persebaran Stunting Provinsi Lampung")
+
+    # Koordinat perkiraan pusat kabupaten/kota
+    koordinat = {
+        "Lampung Barat": [-5.00, 104.08],
+        "Lampung Utara": [-4.82, 104.88],
+        "Way Kanan": [-4.50, 104.54],
+        "Tanggamus": [-5.48, 104.62],
+        "Lampung Tengah": [-4.80, 105.30],
+        "Pesisir Barat": [-5.19, 103.94],
+        "Pringsewu": [-5.36, 104.97],
+        "Lampung Timur": [-5.11, 105.68],
+        "Bandar Lampung": [-5.43, 105.26],
+        "Tulang Bawang Barat": [-4.43, 105.05],
+        "Lampung Selatan": [-5.56, 105.55],
+        "Pesawaran": [-5.39, 105.05],
+        "Tulang Bawang": [-4.25, 105.55],
+        "Metro": [-5.12, 105.30],
+        "Mesuji": [-4.00, 105.35]
+    }
+
+    df_peta = df.copy()
+
+    df_peta["latitude"] = df_peta["kabupaten_kota"].map(
+        lambda x: koordinat[x][0]
     )
 
+    df_peta["longitude"] = df_peta["kabupaten_kota"].map(
+        lambda x: koordinat[x][1]
+    )
+
+    # Warna berdasarkan kategori K-Means
+    warna = {
+        "Rendah": "#2ecc71",
+        "Sedang": "#f1c40f",
+        "Tinggi": "#e74c3c"
+    }
+
+    df_peta["warna"] = df_peta["Kategori"].map(warna)
+
+    st.subheader("Peta Interaktif Persebaran Stunting")
+
+    st.write(
+        "Titik menunjukkan lokasi perkiraan pusat "
+        "masing-masing kabupaten/kota."
+    )
+
+    st.map(
+        df_peta,
+        latitude="latitude",
+        longitude="longitude",
+        color="warna",
+        size=100,
+        zoom=7
+    )
+
+    st.subheader("Keterangan Kategori")
+
+    st.markdown("""
+    🟢 Rendah
+
+    🟡 Sedang
+
+    🔴 Tinggi
+    """)
+
+    st.subheader("Data Persebaran Stunting")
+
     st.dataframe(
-        df[["kabupaten_kota", kolom_tahun[-1], "Kategori"]],
+        df_peta[
+            ["kabupaten_kota",
+             kolom_tahun[-1],
+             "Kategori"]
+        ],
         use_container_width=True,
         hide_index=True
     )
 
     st.subheader("Jumlah Wilayah Setiap Cluster")
-    st.bar_chart(df["Kategori"].value_counts())
+
+    st.bar_chart(df_peta["Kategori"].value_counts())
 
 # Hasil Penelitian
 elif halaman == "Hasil Penelitian":
