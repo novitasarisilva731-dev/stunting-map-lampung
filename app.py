@@ -1,15 +1,39 @@
 import streamlit as st
+import pandas as pd
+import numpy as np
+from sklearn.cluster import KMeans
+from sklearn.preprocessing import StandardScaler
 
-# Pengaturan halaman
+# Konfigurasi halaman
 st.set_page_config(
     page_title="Stunting Map Lampung",
     page_icon="🌱",
     layout="wide"
 )
 
-# Navigasi halaman
-st.sidebar.title("🌱 Stunting Map Lampung")
+# Membaca data
+@st.cache_data
+def load_data():
+    return pd.read_csv("data_stunting_lampung.csv")
 
+try:
+    df = load_data()
+except Exception as e:
+    st.error(f"Data gagal dibaca: {e}")
+    st.stop()
+
+# Kolom data
+kolom_tahun = [
+    "stunting_ssgi_2021_pct",
+    "stunting_ssgi_2022_pct",
+    "stunting_ski_2023_pct",
+    "stunting_ssgi_2024_pct"
+]
+
+nama_tahun = ["2021", "2022", "2023", "2024"]
+
+# Sidebar
+st.sidebar.title("🌱 Stunting Map Lampung")
 halaman = st.sidebar.radio(
     "Menu Utama",
     [
@@ -21,108 +45,153 @@ halaman = st.sidebar.radio(
     ]
 )
 
-# Halaman Beranda
+# Menghitung clustering K-Means
+X = df[kolom_tahun].copy()
+scaler = StandardScaler()
+X_scaled = scaler.fit_transform(X)
+
+model = KMeans(
+    n_clusters=3,
+    random_state=42,
+    n_init=10
+)
+
+df["Cluster"] = model.fit_predict(X_scaled)
+
+# Mengurutkan cluster berdasarkan rata-rata data
+rata_cluster = df.groupby("Cluster")[kolom_tahun].mean().mean(axis=1)
+urutan = rata_cluster.sort_values().index.tolist()
+
+nama_cluster = {
+    urutan[0]: "Rendah",
+    urutan[1]: "Sedang",
+    urutan[2]: "Tinggi"
+}
+
+df["Kategori"] = df["Cluster"].map(nama_cluster)
+
+# Beranda
 if halaman == "Beranda":
-    st.title("STUNTING MAP LAMPUNG")
-
-    st.subheader(
-        "Pemetaan dan Pusat Informasi Stunting "
-        "Provinsi Lampung"
-    )
+    st.title("🌱 STUNTING MAP LAMPUNG")
+    st.subheader("Pemetaan dan Pusat Informasi Stunting Provinsi Lampung")
 
     st.write(
-        "Selamat datang di Stunting Map Lampung!"
+        "Website ini menyajikan data prevalensi stunting, "
+        "visualisasi, dan pengelompokan kabupaten/kota "
+        "di Provinsi Lampung menggunakan metode K-Means Clustering."
     )
 
-    st.write(
-        "Website ini dikembangkan untuk menyajikan "
-        "informasi stunting, data wilayah, pemetaan, "
-        "serta hasil penelitian menggunakan "
-        "metode K-Means Clustering."
-    )
+    col1, col2, col3 = st.columns(3)
 
-    st.info(
-        "Mari mengenal kondisi stunting di "
-        "Provinsi Lampung melalui data dan informasi."
-    )
+    with col1:
+        st.metric("Jumlah Kabupaten/Kota", len(df))
 
-    st.subheader("Jelajahi Website")
-
-    kolom1, kolom2 = st.columns(2)
-
-    with kolom1:
-        st.success("Data Stunting")
-        st.write(
-            "Melihat data stunting kabupaten/kota "
-            "di Provinsi Lampung."
+    with col2:
+        st.metric(
+            "Rata-rata Stunting 2024",
+            f"{df[kolom_tahun[-1]].mean():.2f}%"
         )
 
-        st.success("Peta Wilayah")
-        st.write(
-            "Melihat pemetaan wilayah berdasarkan "
-            "hasil pengelompokan."
+    with col3:
+        st.metric(
+            "Prevalensi Tertinggi 2024",
+            f"{df[kolom_tahun[-1]].max():.1f}%"
         )
 
-    with kolom2:
-        st.success("Hasil Penelitian")
-        st.write(
-            "Mengenal proses dan hasil "
-            "K-Means Clustering."
-        )
+    st.subheader("Grafik Prevalensi Stunting Tahun 2024")
 
-        st.success("Informasi Stunting")
-        st.write(
-            "Mempelajari pengertian, dampak, "
-            "dan pencegahan stunting."
-        )
+    grafik = df.set_index("kabupaten_kota")[kolom_tahun[-1]]
+    st.bar_chart(grafik)
 
-# Halaman Data Stunting
+# Data Stunting
 elif halaman == "Data Stunting":
-    st.title("Data Stunting Provinsi Lampung")
-    st.write(
-        "Halaman ini akan menampilkan data stunting "
-        "15 kabupaten/kota di Provinsi Lampung."
-    )
-    st.warning(
-        "Data penelitian akan dimasukkan setelah "
-        "sumber dan angkanya diverifikasi."
+    st.title("Data Stunting Kabupaten/Kota")
+
+    st.write("Data prevalensi stunting Provinsi Lampung tahun 2021–2024.")
+
+    st.dataframe(
+        df[["kabupaten_kota"] + kolom_tahun],
+        use_container_width=True,
+        hide_index=True
     )
 
-# Halaman Peta Wilayah
+    st.subheader("Statistik Data Tahun 2024")
+    st.write(df[kolom_tahun[-1]].describe())
+
+# Peta Wilayah
 elif halaman == "Peta Wilayah":
-    st.title("Peta Wilayah Rawan Stunting")
-    st.write(
-        "Halaman ini akan menampilkan peta "
-        "hasil K-Means Clustering."
-    )
-    st.info("Peta akan ditambahkan pada tahap berikutnya.")
+    st.title("Pengelompokan Wilayah Stunting")
 
-# Halaman Hasil Penelitian
+    st.info(
+        "Berikut tabel kategori hasil pengelompokan K-Means. "
+        "Peta geografis interaktif akan ditambahkan setelah "
+        "koordinat wilayah tersedia."
+    )
+
+    st.dataframe(
+        df[["kabupaten_kota", kolom_tahun[-1], "Kategori"]],
+        use_container_width=True,
+        hide_index=True
+    )
+
+    st.subheader("Jumlah Wilayah Setiap Cluster")
+    st.bar_chart(df["Kategori"].value_counts())
+
+# Hasil Penelitian
 elif halaman == "Hasil Penelitian":
-    st.title("Hasil Penelitian")
+    st.title("Hasil Penelitian K-Means Clustering")
+
     st.write(
-        "Pengelompokan Wilayah Rawan Stunting "
-        "di Provinsi Lampung Menggunakan "
-        "K-Means Clustering."
-    )
-    st.info(
-        "Hasil perhitungan dan visualisasi cluster "
-        "akan ditampilkan di halaman ini."
+        "Pengelompokan dilakukan menggunakan data prevalensi "
+        "stunting tahun 2021–2024 dengan jumlah cluster sebanyak 3."
     )
 
-# Halaman Informasi Stunting
+    st.subheader("Hasil Pengelompokan")
+
+    st.dataframe(
+        df[["kabupaten_kota", "Kategori"]],
+        use_container_width=True,
+        hide_index=True
+    )
+
+    st.subheader("Jumlah Anggota Setiap Cluster")
+
+    hasil = df["Kategori"].value_counts()
+    st.bar_chart(hasil)
+
+    st.subheader("Rata-rata Prevalensi Setiap Cluster")
+
+    rata = df.groupby("Kategori")[kolom_tahun].mean()
+    st.dataframe(rata, use_container_width=True)
+
+# Informasi Stunting
 elif halaman == "Informasi Stunting":
-    st.title("Pusat Informasi Stunting")
+    st.title("Informasi Stunting")
+
+    st.subheader("Apa Itu Stunting?")
     st.write(
-        "Halaman edukasi mengenai pengertian, "
-        "faktor risiko, dampak, dan pencegahan stunting."
-    )
-    st.info(
-        "Materi edukasi akan dilengkapi menggunakan "
-        "sumber kesehatan resmi."
+        "Stunting adalah kondisi gangguan pertumbuhan dan "
+        "perkembangan anak akibat kekurangan gizi kronis "
+        "dan infeksi berulang, yang ditandai dengan panjang "
+        "atau tinggi badan di bawah standar."
     )
 
-# Bagian bawah website
-st.sidebar.divider()
-st.sidebar.caption("Stunting Map Lampung")
-st.sidebar.caption("Informasi dan Pemetaan Stunting")
+    st.subheader("Penyebab Stunting")
+    st.write("""
+    - Kekurangan asupan gizi dalam jangka panjang.
+    - Kurangnya pengetahuan tentang gizi.
+    - Infeksi berulang pada anak.
+    - Sanitasi dan akses air bersih yang kurang baik.
+    """)
+
+    st.subheader("Pencegahan Stunting")
+    st.write("""
+    - Memenuhi kebutuhan gizi ibu hamil.
+    - Memberikan ASI eksklusif.
+    - Memberikan MPASI bergizi seimbang.
+    - Memantau pertumbuhan dan perkembangan anak.
+    - Menjaga kebersihan lingkungan dan sanitasi.
+    """)
+
+st.sidebar.markdown("---")
+st.sidebar.caption("Stunting Map Lampung | Data 2021–2024")
