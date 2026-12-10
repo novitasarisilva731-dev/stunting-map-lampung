@@ -1,4 +1,3 @@
-import hmac
 import os
 import re
 from datetime import date
@@ -18,7 +17,6 @@ st.set_page_config(page_title="Stunting Lampung", page_icon="🌱", layout="wide
 
 FILE_PENELITIAN = "data_stunting_lampung.csv"
 FILE_MANUAL = "data_stunting_manual.csv"
-FILE_WHO = "who_tbu_lms.csv"  # opsional: kolom jenis_kelamin, bulan, L, M, S
 
 KOLOM_MANUAL = [
     "kabupaten_kota", "tahun", "jumlah_balita",
@@ -162,39 +160,159 @@ def muat_data(sig_penelitian, sig_manual):
     return hasil.sort_values(["tahun", "kabupaten_kota"]).reset_index(drop=True)
 
 
-def ambil_password():
-    try:
-        pw = st.secrets.get("ADMIN_PASSWORD", "")
-    except Exception:
-        pw = ""
-    return pw or os.environ.get("ADMIN_PASSWORD", "")
+# Tabel tinggi/panjang badan menurut umur (TB/U atau PB/U), satuan cm.
+# Sumber: WHO Child Growth Standards 2006 (0-60 bulan) dan WHO Growth Reference 2007 (61-228 bulan),
+# "simplified field tables" z-score. Kolom: bulan, -3SD, -2SD, -1SD, median, +1SD, +2SD, +3SD.
+# Nilai di antara titik umur dihitung dengan interpolasi linear.
+_TBU_LAKI = """
+0 44.2 46.1 48.0 49.9 51.8 53.7 55.6
+3 55.3 57.3 59.4 61.4 63.5 65.5 67.6
+6 61.2 63.3 65.5 67.6 69.8 71.9 74.0
+9 65.2 67.5 69.7 72.0 74.2 76.5 78.7
+12 68.6 71.0 73.4 75.7 78.1 80.5 82.9
+15 71.6 74.1 76.6 79.1 81.7 84.2 86.7
+18 74.2 76.9 79.6 82.3 85.0 87.7 90.4
+21 76.5 79.4 82.3 85.1 88.0 90.9 93.8
+23 78.0 81.0 83.9 86.9 89.9 92.9 95.9
+24 78.0 81.0 84.1 87.1 90.2 93.2 96.3
+27 79.9 83.1 86.4 89.6 92.9 96.1 99.3
+30 81.7 85.1 88.5 91.9 95.3 98.7 102.1
+33 83.4 86.9 90.5 94.1 97.6 101.2 104.8
+36 85.0 88.7 92.4 96.1 99.8 103.5 107.2
+39 86.5 90.3 94.2 98.0 101.8 105.7 109.5
+42 88.0 91.9 95.9 99.9 103.8 107.8 111.7
+45 89.4 93.5 97.5 101.6 105.7 109.8 113.9
+48 90.7 94.9 99.1 103.3 107.5 111.7 115.9
+51 92.1 96.4 100.7 105.0 109.3 113.6 117.9
+54 93.4 97.8 102.3 106.7 111.1 115.5 119.9
+57 94.7 99.3 103.8 108.3 112.8 117.4 121.9
+60 96.1 100.7 105.3 110.0 114.6 119.2 123.9
+61 96.5 101.1 105.7 110.3 114.9 119.4 124.0
+66 98.7 103.4 108.2 112.9 117.7 122.4 127.1
+72 101.2 106.1 111.0 116.0 120.9 125.8 130.7
+78 103.6 108.7 113.8 118.9 124.0 129.1 134.2
+84 105.9 111.2 116.4 121.7 127.0 132.3 137.6
+90 108.1 113.6 119.1 124.5 130.0 135.5 140.9
+96 110.3 116.0 121.6 127.3 132.9 138.6 144.2
+102 112.4 118.3 124.1 129.9 135.8 141.6 147.4
+108 114.5 120.5 126.6 132.6 138.6 144.6 150.6
+114 116.6 122.8 129.0 135.2 141.4 147.6 153.8
+120 118.7 125.0 131.4 137.8 144.2 150.5 156.9
+126 120.7 127.3 133.8 140.4 146.9 153.5 160.1
+132 122.9 129.7 136.4 143.1 149.8 156.6 163.3
+138 125.3 132.2 139.1 146.0 152.9 159.8 166.7
+144 127.8 134.9 142.0 149.1 156.2 163.3 170.3
+150 130.7 137.9 145.2 152.4 159.7 167.0 174.2
+156 133.8 141.2 148.6 156.0 163.5 170.9 178.3
+162 137.0 144.5 152.1 159.7 167.3 174.8 182.4
+168 140.1 147.8 155.5 163.2 170.9 178.6 186.3
+174 143.0 150.8 158.5 166.3 174.1 181.8 189.6
+180 145.5 153.4 161.2 169.0 176.8 184.6 192.4
+186 147.7 155.5 163.3 171.1 178.9 186.8 194.6
+192 149.6 157.4 165.1 172.9 180.7 188.4 196.2
+198 151.1 158.8 166.5 174.2 181.9 189.7 197.4
+204 152.2 159.9 167.5 175.2 182.8 190.4 198.1
+210 153.1 160.6 168.2 175.8 183.3 190.9 198.4
+216 153.7 161.2 168.7 176.1 183.6 191.1 198.6
+222 154.2 161.6 169.0 176.4 183.8 191.1 198.5
+228 154.6 161.9 169.2 176.5 183.8 191.1 198.4
+"""
+
+_TBU_PEREMPUAN = """
+0 43.6 45.4 47.3 49.1 51.0 52.9 54.7
+3 53.5 55.6 57.7 59.8 61.9 64.0 66.1
+6 58.9 61.2 63.5 65.7 68.0 70.3 72.5
+9 62.9 65.3 67.7 70.1 72.6 75.0 77.4
+12 66.3 68.9 71.4 74.0 76.6 79.2 81.7
+15 69.3 72.0 74.8 77.5 80.2 83.0 85.7
+18 72.0 74.9 77.8 80.7 83.6 86.5 89.4
+21 74.5 77.5 80.6 83.7 86.7 89.8 92.9
+23 76.0 79.2 82.3 85.5 88.7 91.9 95.0
+24 76.0 79.3 82.5 85.7 88.9 92.2 95.4
+27 78.1 81.5 84.9 88.3 91.7 95.0 98.4
+30 80.1 83.6 87.1 90.7 94.2 97.7 101.3
+33 81.9 85.6 89.3 92.9 96.6 100.3 103.9
+36 83.6 87.4 91.2 95.1 98.9 102.7 106.5
+39 85.3 89.2 93.1 97.1 101.0 105.0 108.9
+42 86.8 90.9 95.0 99.0 103.1 107.2 111.2
+45 88.4 92.5 96.7 100.9 105.1 109.3 113.5
+48 89.8 94.1 98.4 102.7 107.0 111.3 115.7
+51 91.2 95.6 100.1 104.5 108.9 113.3 117.7
+54 92.6 97.1 101.6 106.2 110.7 115.2 119.8
+57 93.9 98.5 103.2 107.8 112.5 117.1 121.8
+60 95.2 99.9 104.7 109.4 114.2 118.9 123.7
+61 95.3 100.1 104.8 109.6 114.4 119.1 123.9
+66 97.4 102.3 107.2 112.2 117.1 122.0 127.0
+72 99.8 104.9 110.0 115.1 120.2 125.4 130.5
+78 102.1 107.4 112.7 118.0 123.3 128.6 133.9
+84 104.4 109.9 115.3 120.8 126.3 131.7 137.2
+90 106.8 112.4 118.0 123.7 129.3 134.9 140.6
+96 109.2 115.0 120.8 126.6 132.4 138.2 143.9
+102 111.6 117.6 123.5 129.5 135.5 141.4 147.4
+108 114.2 120.3 126.4 132.5 138.6 144.7 150.8
+114 116.8 123.0 129.3 135.5 141.8 148.1 154.3
+120 119.4 125.8 132.2 138.6 145.0 151.4 157.8
+126 122.2 128.7 135.3 141.8 148.3 154.8 161.4
+132 125.1 131.7 138.3 145.0 151.6 158.3 164.9
+138 127.9 134.7 141.4 148.2 154.9 161.7 168.4
+144 130.7 137.6 144.4 151.2 158.1 164.9 171.8
+150 133.3 140.2 147.1 154.0 160.9 167.8 174.7
+156 135.6 142.5 149.4 156.4 163.3 170.3 177.2
+162 137.4 144.4 151.3 158.3 165.3 172.2 179.2
+168 139.0 145.9 152.8 159.8 166.7 173.7 180.6
+174 140.1 147.1 154.0 160.9 167.8 174.7 181.6
+180 141.0 147.9 154.8 161.7 168.5 175.4 182.3
+186 141.7 148.5 155.4 162.2 169.0 175.9 182.7
+192 142.2 148.9 155.7 162.5 169.3 176.1 182.9
+198 142.5 149.2 156.0 162.7 169.5 176.2 182.9
+204 142.8 149.5 156.2 162.9 169.5 176.2 182.9
+210 143.0 149.7 156.3 163.0 169.6 176.3 182.9
+216 143.2 149.8 156.5 163.1 169.7 176.3 182.9
+222 143.4 150.0 156.6 163.1 169.7 176.3 182.9
+228 143.5 150.1 156.6 163.2 169.7 176.2 182.8
+"""
 
 
-def hitung_zscore(sex, bulan, tinggi):
-    """Z-score TB/U dari tabel LMS WHO (jika file tersedia)."""
-    if not os.path.exists(FILE_WHO):
+def _parse_tabel(teks):
+    return np.array([[float(x) for x in baris.split()] for baris in teks.strip().splitlines()])
+
+
+TABEL_TBU = {"Laki-laki": _parse_tabel(_TBU_LAKI), "Perempuan": _parse_tabel(_TBU_PEREMPUAN)}
+UMUR_MAKS_BULAN = 228  # 19 tahun
+
+
+def hitung_zscore(sex, umur_bulan, tinggi):
+    """Z-score TB/U (PB/U). Mengembalikan (z, batas[-3..+3 SD]) atau None bila umur di luar tabel."""
+    if umur_bulan < 0 or umur_bulan > UMUR_MAKS_BULAN:
         return None
-    try:
-        t = pd.read_csv(FILE_WHO)
-        baris = t[(t["jenis_kelamin"] == sex) & (t["bulan"] == int(round(bulan)))]
-        if baris.empty:
-            return None
-        L, M, S = (float(baris.iloc[0][c]) for c in ("L", "M", "S"))
-        if L == 0:
-            return float(np.log(tinggi / M) / S)
-        return float(((tinggi / M) ** L - 1) / (L * S))
-    except Exception:
-        return None
+    t = TABEL_TBU[sex]
+    batas = [float(np.interp(umur_bulan, t[:, 0], t[:, i])) for i in range(1, 8)]
+    sd = [-3, -2, -1, 0, 1, 2, 3]
+    if tinggi <= batas[0]:
+        z = -3 + (tinggi - batas[0]) / (batas[1] - batas[0])
+    elif tinggi >= batas[6]:
+        z = 3 + (tinggi - batas[6]) / (batas[6] - batas[5])
+    else:
+        z = float(np.interp(tinggi, batas, sd))
+    return z, batas
 
 
-def status_tbu(z):
+def status_tbu(z, umur_bulan):
+    """Kategori status TB/U menurut Permenkes No. 2 Tahun 2020."""
+    balita = umur_bulan < 60
     if z < -3:
-        return "Sangat pendek (severely stunted)", "error"
+        return ("Stunting (sangat pendek / severely stunted)" if balita
+                else "Sangat pendek (severely stunted)"), "error"
     if z < -2:
-        return "Pendek (stunted)", "warning"
+        return ("Stunting (pendek / stunted)" if balita else "Pendek (stunted)"), "warning"
     if z <= 3:
-        return "Normal", "success"
-    return "Tinggi", "info"
+        return "Tidak stunting (tinggi badan normal)", "success"
+    return "Tinggi menurut umur (di atas +3 SD)", "info"
+
+
+def format_umur(bulan):
+    t, b = divmod(int(bulan), 12)
+    return f"{t} tahun {b} bulan" if t else f"{b} bulan"
 
 
 # =====================================
@@ -207,7 +325,7 @@ menu = st.sidebar.radio(
     "MENU UTAMA",
     [
         "Beranda", "Data Stunting", "Peta Wilayah", "Hasil K-Means",
-        "Kalkulator Pertumbuhan", "Informasi Stunting", "Admin",
+        "Kalkulator Pertumbuhan", "Informasi Stunting",
     ],
 )
 
@@ -498,18 +616,30 @@ elif menu == "Hasil K-Means":
 # 8. KALKULATOR PERTUMBUHAN
 # =====================================
 elif menu == "Kalkulator Pertumbuhan":
-    st.title("🧮 Kalkulator Pertumbuhan Anak")
-    st.write("Hitung umur, IMT, dan (jika tabel WHO tersedia) z-score tinggi/panjang badan menurut umur (TB/U).")
+    st.title("🧮 Kalkulator Status Tinggi Badan (Stunting)")
+    st.write(
+        "Masukkan data anak untuk mengetahui apakah tinggi badannya tergolong **stunting (pendek)** "
+        "atau normal, berdasarkan standar WHO (z-score tinggi/panjang badan menurut umur, TB/U)."
+    )
+    st.info(
+        "Stunting ditentukan dari **tinggi badan dibandingkan umur dan jenis kelamin**, bukan dari berat badan. "
+        "Karena itu tanggal lahir wajib diisi. Berat badan hanya dipakai untuk menghitung IMT."
+    )
 
     with st.form("form_kalkulator"):
         a, b = st.columns(2)
         sex = a.selectbox("Jenis Kelamin", ["Laki-laki", "Perempuan"])
-        lahir = b.date_input("Tanggal Lahir", value=date(2024, 1, 1), max_value=date.today())
+        posisi = b.selectbox(
+            "Cara pengukuran",
+            ["Sesuai standar (berbaring < 2 tahun, berdiri ≥ 2 tahun)", "Berbaring", "Berdiri"],
+        )
         c, d = st.columns(2)
-        ukur = c.date_input("Tanggal Pengukuran", value=date.today(), max_value=date.today())
-        berat = d.number_input("Berat Badan (kg)", min_value=0.5, max_value=40.0, value=10.0, step=0.1)
-        tinggi = st.number_input("Tinggi/Panjang Badan (cm)", min_value=30.0, max_value=130.0, value=80.0, step=0.1)
-        hitung = st.form_submit_button("Hitung", use_container_width=True)
+        lahir = c.date_input("Tanggal Lahir", value=date(2016, 1, 1), min_value=date(2005, 1, 1), max_value=date.today())
+        ukur = d.date_input("Tanggal Pengukuran", value=date.today(), max_value=date.today())
+        e, f = st.columns(2)
+        berat = e.number_input("Berat Badan (kg)", min_value=2.0, max_value=120.0, value=24.0, step=0.1)
+        tinggi = f.number_input("Tinggi/Panjang Badan (cm)", min_value=30.0, max_value=200.0, value=140.0, step=0.1)
+        hitung = st.form_submit_button("Hitung Status", use_container_width=True)
 
     if hitung:
         if ukur < lahir:
@@ -518,27 +648,67 @@ elif menu == "Kalkulator Pertumbuhan":
             umur_bulan = (ukur - lahir).days / 30.4375
             imt = berat / ((tinggi / 100) ** 2)
 
-            m1, m2 = st.columns(2)
-            m1.metric("Umur Anak", f"{umur_bulan:.1f} bulan")
-            m2.metric("Indeks Massa Tubuh", f"{imt:.2f}")
-
-            if umur_bulan > 60:
-                st.warning("Standar WHO TB/U pada kalkulator ini untuk anak 0–60 bulan.")
+            if umur_bulan > UMUR_MAKS_BULAN:
+                st.warning("Standar WHO yang dipakai hanya mencakup anak sampai 19 tahun.")
             else:
-                z = hitung_zscore(sex, umur_bulan, tinggi)
-                if z is None:
-                    st.info(
-                        f"Z-score TB/U belum dapat dihitung karena file `{FILE_WHO}` (tabel LMS WHO) belum ada. "
-                        "Unggah file tersebut dengan kolom: jenis_kelamin, bulan, L, M, S."
+                # Koreksi posisi ukur: WHO menambah 0,7 cm bila anak < 2 tahun diukur berdiri,
+                # dan mengurangi 0,7 cm bila anak ≥ 2 tahun diukur berbaring.
+                tinggi_hitung, catatan = tinggi, ""
+                if posisi == "Berdiri" and umur_bulan < 24:
+                    tinggi_hitung, catatan = tinggi + 0.7, "Tinggi dikoreksi +0,7 cm (anak < 2 tahun diukur berdiri)."
+                elif posisi == "Berbaring" and umur_bulan >= 24:
+                    tinggi_hitung, catatan = tinggi - 0.7, "Tinggi dikoreksi -0,7 cm (anak ≥ 2 tahun diukur berbaring)."
+
+                z, batas = hitung_zscore(sex, umur_bulan, tinggi_hitung)
+                label, tipe = status_tbu(z, umur_bulan)
+
+                getattr(st, tipe)(f"### {label}")
+
+                m1, m2, m3, m4 = st.columns(4)
+                m1.metric("Umur", format_umur(umur_bulan))
+                m2.metric("Z-score TB/U", f"{z:.2f}")
+                m3.metric("Median WHO", f"{batas[3]:.1f} cm")
+                m4.metric("Batas normal (-2 SD)", f"{batas[1]:.1f} cm")
+
+                if catatan:
+                    st.caption(catatan)
+
+                selisih = tinggi_hitung - batas[1]
+                if z < -2:
+                    st.write(
+                        f"Tinggi anak **{tinggi:.1f} cm** berada **{abs(selisih):.1f} cm di bawah** batas normal "
+                        f"untuk anak {sex.lower()} seumurnya ({batas[1]:.1f} cm)."
                     )
                 else:
-                    label, tipe = status_tbu(z)
-                    st.metric("Z-score TB/U", f"{z:.2f}")
-                    getattr(st, tipe)(f"Status tinggi menurut umur: **{label}**")
+                    st.write(
+                        f"Tinggi anak **{tinggi:.1f} cm** berada **{selisih:.1f} cm di atas** batas stunting "
+                        f"untuk anak {sex.lower()} seumurnya ({batas[1]:.1f} cm)."
+                    )
+
+                if abs(z) > 5:
+                    st.warning("Nilai z-score sangat ekstrem. Periksa kembali tanggal lahir dan tinggi badan yang dimasukkan.")
+
+                with st.expander("Lihat batas tinggi badan WHO untuk umur ini"):
+                    st.dataframe(
+                        pd.DataFrame({
+                            "Z-score": ["-3 SD", "-2 SD", "-1 SD", "Median", "+1 SD", "+2 SD", "+3 SD"],
+                            "Tinggi (cm)": [round(x, 1) for x in batas],
+                        }),
+                        hide_index=True, use_container_width=True,
+                    )
+
+                st.metric("Indeks Massa Tubuh (IMT)", f"{imt:.1f} kg/m²")
+                st.caption(
+                    "IMT di sini hanya informasi tambahan. Penilaian status gizi (gizi kurang/lebih) memerlukan "
+                    "perbandingan IMT atau berat dengan standar menurut umur, dan tidak termasuk dalam kalkulator ini."
+                )
 
             st.caption(
-                "Anak < 24 bulan sebaiknya diukur berbaring (panjang badan). Hasil ini bukan diagnosis medis; "
-                "konsultasikan dengan tenaga kesehatan atau posyandu."
+                "Perhitungan memakai tabel WHO Child Growth Standards 2006 (0–60 bulan) dan WHO Growth Reference 2007 "
+                "(5–19 tahun) dengan interpolasi linear antar-umur, dan kategori mengikuti Permenkes No. 2 Tahun 2020. "
+                "Istilah 'stunting' secara resmi dipakai untuk balita (< 5 tahun); untuk anak lebih besar hasilnya disebut "
+                "'pendek'. Ini alat skrining, bukan diagnosis. Penyebab tinggi badan rendah perlu dinilai oleh tenaga "
+                "kesehatan, dan pengukuran sebaiknya diulang di posyandu atau puskesmas."
             )
 
 # =====================================
@@ -546,128 +716,148 @@ elif menu == "Kalkulator Pertumbuhan":
 # =====================================
 elif menu == "Informasi Stunting":
     st.title("📚 Informasi dan Edukasi Stunting")
+
     st.write(
-        "Stunting adalah gangguan pertumbuhan dan perkembangan anak akibat kekurangan gizi kronis "
-        "dan infeksi berulang, ditandai tinggi/panjang badan di bawah standar menurut umur (z-score TB/U < -2 SD)."
+        "**Stunting** adalah kondisi gagal tumbuh pada anak akibat kekurangan gizi kronis dan infeksi berulang, "
+        "terutama pada 1.000 hari pertama kehidupan (sejak masa kehamilan sampai anak berusia 2 tahun). "
+        "Anak dikatakan stunting bila **tinggi/panjang badannya menurut umur berada di bawah -2 SD** "
+        "standar pertumbuhan anak WHO."
     )
 
-    with st.expander("Penyebab Stunting", expanded=True):
-        st.markdown(
-            "- Kekurangan asupan gizi jangka panjang.\n- Kurangnya pengetahuan tentang gizi.\n"
-            "- Infeksi berulang pada anak.\n- Sanitasi dan akses air bersih yang kurang baik."
-        )
-    with st.expander("Pencegahan Stunting"):
-        st.markdown(
-            "- Memenuhi kebutuhan gizi ibu hamil.\n- ASI eksklusif selama 6 bulan.\n"
-            "- MPASI bergizi seimbang.\n- Memantau pertumbuhan anak rutin.\n- Menjaga kebersihan lingkungan."
-        )
-    with st.expander("Tindak Lanjut"):
+    tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs(
+        ["Mengenali", "Penyebab", "Dampak", "Pencegahan", "Mitos & Fakta", "Sumber"]
+    )
+
+    with tab1:
+        st.subheader("Cara menentukan stunting")
         st.write(
-            "Lakukan pemeriksaan pertumbuhan anak berkala di posyandu atau fasilitas kesehatan, "
-            "dan konsultasikan hasil pengukuran kepada tenaga kesehatan jika ditemukan masalah."
+            "Stunting dinilai dengan mengukur **panjang badan** (anak < 2 tahun, berbaring) atau **tinggi badan** "
+            "(≥ 2 tahun, berdiri), lalu membandingkannya dengan standar WHO menurut umur dan jenis kelamin. "
+            "Hasilnya dinyatakan dalam z-score (SD, standar deviasi)."
         )
-    st.subheader("Sumber Informasi")
-    st.markdown("- World Health Organization (WHO)\n- Kementerian Kesehatan RI\n- Badan Pusat Statistik (BPS)")
-
-# =====================================
-# 10. ADMIN
-# =====================================
-elif menu == "Admin":
-    st.title("🔐 Admin: Kelola Data")
-    password_admin = ambil_password()
-
-    if not password_admin:
-        st.warning(
-            "Halaman admin belum aktif. Atur `ADMIN_PASSWORD` di Secrets "
-            "(Streamlit Cloud) atau variabel lingkungan."
+        st.dataframe(
+            pd.DataFrame({
+                "Z-score TB/U atau PB/U": ["< -3 SD", "-3 SD sampai < -2 SD", "-2 SD sampai +3 SD", "> +3 SD"],
+                "Kategori (Permenkes 2/2020)": ["Sangat pendek (severely stunted)", "Pendek (stunted)", "Normal", "Tinggi"],
+            }),
+            hide_index=True, use_container_width=True,
         )
-    else:
-        if not st.session_state.get("admin_ok"):
-            pw = st.text_input("Password Admin", type="password")
-            if st.button("Masuk"):
-                if hmac.compare_digest(pw.encode(), password_admin.encode()):
-                    st.session_state["admin_ok"] = True
-                    st.rerun()
-                else:
-                    st.error("Password salah.")
-        else:
-            if st.sidebar.button("Keluar dari admin"):
-                st.session_state["admin_ok"] = False
-                st.rerun()
+        st.write(
+            "Penting dibedakan dari masalah gizi lain: **wasting** (kurus, berat badan rendah terhadap tinggi) dan "
+            "**underweight** (berat badan rendah menurut umur). Anak bisa pendek tetapi tidak kurus, "
+            "sehingga **berat badan saja tidak cukup** untuk menilai stunting."
+        )
+        st.write(
+            "Pada tingkat wilayah, WHO mengelompokkan prevalensi stunting: < 2,5% sangat rendah; 2,5–<10% rendah; "
+            "10–<20% sedang; 20–<30% tinggi; ≥ 30% sangat tinggi. Kategori ini juga dipakai pada halaman Data Stunting."
+        )
+        st.info("Tinggi badan anak yang tampak lebih pendek dari teman sebaya belum tentu stunting. Pastikan lewat pengukuran dan pemeriksaan tenaga kesehatan.")
 
-            tab_tambah, tab_kelola = st.tabs(["➕ Tambah Data", "🗂️ Kelola Data"])
+    with tab2:
+        st.subheader("Penyebab langsung")
+        st.markdown(
+            "- Asupan gizi yang kurang atau tidak seimbang, terutama protein hewani, zat besi, zinc, dan kalsium.\n"
+            "- Penyakit infeksi berulang, misalnya diare dan infeksi saluran pernapasan, yang mengganggu penyerapan gizi."
+        )
+        st.subheader("Penyebab tidak langsung")
+        st.markdown(
+            "- Ibu kurang gizi atau anemia sebelum dan saat hamil, serta kehamilan pada usia remaja.\n"
+            "- Pola asuh dan pemberian makan yang kurang tepat (ASI tidak eksklusif, MPASI kurang bergizi).\n"
+            "- Akses terbatas ke layanan kesehatan, imunisasi, dan pemantauan pertumbuhan.\n"
+            "- Sanitasi dan air minum yang tidak layak, serta kebiasaan buang air besar sembarangan.\n"
+            "- Ketahanan pangan keluarga dan kondisi ekonomi."
+        )
 
-            with tab_tambah:
-                jenis = st.radio(
-                    "Jenis input", ["Persentase Stunting", "Jumlah Balita dan Balita Stunting"], horizontal=True
-                )
-                with st.form("form_input", clear_on_submit=True):
-                    a, b = st.columns(2)
-                    wilayah = a.selectbox("Kabupaten/Kota", WILAYAH)
-                    tahun = b.number_input("Tahun Data", 2000, 2100, date.today().year, 1)
+    with tab3:
+        st.subheader("Dampak jangka pendek")
+        st.markdown(
+            "- Perkembangan otak dan kecerdasan terganggu.\n"
+            "- Pertumbuhan fisik terhambat.\n"
+            "- Daya tahan tubuh rendah sehingga mudah sakit."
+        )
+        st.subheader("Dampak jangka panjang")
+        st.markdown(
+            "- Prestasi belajar dan kemampuan kognitif lebih rendah.\n"
+            "- Produktivitas dan penghasilan saat dewasa cenderung lebih rendah.\n"
+            "- Risiko penyakit tidak menular (diabetes, hipertensi, penyakit jantung) lebih tinggi saat dewasa.\n"
+            "- Berisiko melanjutkan masalah gizi pada generasi berikutnya."
+        )
+        st.write(
+            "Karena sebagian dampaknya sulit dipulihkan sepenuhnya setelah masa 1.000 hari pertama, "
+            "**pencegahan sejak sebelum kehamilan sampai anak usia 2 tahun adalah kunci**."
+        )
 
-                    if jenis == "Persentase Stunting":
-                        persen_input = st.number_input("Persentase Stunting (%)", 0.0, 100.0, 0.0, 0.1)
-                        jml_balita = jml_stunting = None
-                    else:
-                        c, d = st.columns(2)
-                        jml_balita = c.number_input("Jumlah Balita", min_value=1, step=1)
-                        jml_stunting = d.number_input("Jumlah Balita Stunting", min_value=0, step=1)
-                        persen_input = None
-                        st.caption("Persentase dihitung otomatis saat disimpan.")
+    with tab4:
+        st.subheader("Pencegahan berdasarkan tahap kehidupan")
+        with st.expander("Remaja putri dan calon pengantin", expanded=True):
+            st.markdown(
+                "- Makan bergizi seimbang dan cukup protein.\n"
+                "- Minum tablet tambah darah (TTD) rutin, umumnya 1 tablet per minggu untuk remaja putri.\n"
+                "- Pemeriksaan kesehatan dan status gizi (termasuk lingkar lengan atas) sebelum menikah."
+            )
+        with st.expander("Ibu hamil"):
+            st.markdown(
+                "- Periksa kehamilan (ANC) secara teratur di fasilitas kesehatan.\n"
+                "- Minum tablet tambah darah selama kehamilan (minimal 90 tablet).\n"
+                "- Makan makanan bergizi seimbang, tambah porsi dan protein hewani.\n"
+                "- Penuhi kebutuhan kalori dan protein; waspada kekurangan energi kronis (KEK)."
+            )
+        with st.expander("Bayi 0–6 bulan"):
+            st.markdown(
+                "- Inisiasi Menyusu Dini (IMD) segera setelah lahir.\n"
+                "- ASI eksklusif selama 6 bulan tanpa makanan atau minuman lain.\n"
+                "- Imunisasi dasar lengkap sesuai jadwal."
+            )
+        with st.expander("Bayi dan anak 6–23 bulan"):
+            st.markdown(
+                "- Mulai MPASI pada usia 6 bulan, tetap lanjutkan ASI sampai 2 tahun atau lebih.\n"
+                "- MPASI beragam, termasuk protein hewani (telur, ikan, daging, hati) setiap hari.\n"
+                "- Imunisasi lengkap dan vitamin A sesuai jadwal.\n"
+                "- Timbang dan ukur panjang badan setiap bulan di posyandu."
+            )
+        with st.expander("Anak balita dan lingkungan"):
+            st.markdown(
+                "- Pemantauan pertumbuhan rutin (berat dan tinggi) sampai usia 5 tahun.\n"
+                "- Cuci tangan pakai sabun, air minum aman, jamban sehat, dan sanitasi layak.\n"
+                "- Segera berobat bila anak sakit berulang atau berat badan tidak naik."
+            )
 
-                    sumber = st.text_input("Sumber Data", placeholder="Contoh: BPS atau Dinas Kesehatan")
-                    simpan = st.form_submit_button("💾 SIMPAN DATA", use_container_width=True)
+        st.subheader("Kapan harus ke tenaga kesehatan?")
+        st.markdown(
+            "- Hasil pengukuran menunjukkan tinggi badan di bawah -2 SD.\n"
+            "- Berat atau tinggi anak tidak naik selama beberapa bulan berturut-turut.\n"
+            "- Anak sering sakit, nafsu makan sangat kurang, atau perkembangan tampak terlambat.\n"
+            "Pemeriksaan dapat dilakukan di **posyandu, puskesmas**, atau dokter anak."
+        )
 
-                if simpan:
-                    persen = persen_input if jenis == "Persentase Stunting" else (
-                        jml_stunting / jml_balita * 100
-                    )
-                    lama = baca_manual()
-                    ada = (
-                        not lama.empty
-                        and ((lama["kabupaten_kota"] == wilayah) & (lama["tahun"] == int(tahun))).any()
-                    )
-                    if not sumber.strip():
-                        st.error("Sumber data wajib diisi.")
-                    elif jml_stunting is not None and jml_stunting > jml_balita:
-                        st.error("Balita stunting tidak boleh melebihi jumlah balita.")
-                    elif persen <= 0:
-                        st.error("Masukkan persentase yang valid (> 0).")
-                    elif ada:
-                        st.error(f"Data {wilayah} tahun {int(tahun)} sudah ada. Hapus dulu di tab Kelola Data.")
-                    else:
-                        baru = pd.DataFrame([{
-                            "kabupaten_kota": wilayah, "tahun": int(tahun),
-                            "jumlah_balita": jml_balita, "jumlah_stunting": jml_stunting,
-                            "persentase": round(persen, 2), "sumber": sumber.strip(),
-                        }])
-                        pd.concat([lama, baru], ignore_index=True).to_csv(FILE_MANUAL, index=False)
-                        muat_data.clear()
-                        st.success(f"Data tersimpan ({persen:.2f}%).")
-                        st.rerun()
+    with tab5:
+        st.subheader("Mitos dan fakta")
+        mitos = [
+            ("Stunting hanya karena faktor keturunan (gen pendek).",
+             "Faktor genetik berperan kecil. Penyebab utamanya adalah gizi kurang kronis dan infeksi berulang, terutama pada 1.000 hari pertama."),
+            ("Anak yang pendek pasti stunting.",
+             "Tidak selalu. Status stunting ditentukan dengan membandingkan tinggi badan dengan umur dan jenis kelamin menurut standar WHO."),
+            ("Stunting hanya terjadi pada keluarga miskin.",
+             "Stunting juga ditemukan pada keluarga mampu, misalnya karena pola asuh dan pola makan yang kurang tepat serta sanitasi yang buruk."),
+            ("Anak gemuk tidak mungkin stunting.",
+             "Bisa saja. Anak dapat bertubuh pendek sekaligus memiliki berat badan yang tampak cukup atau berlebih."),
+            ("Stunting bisa dikejar dengan memberi banyak makan setelah usia besar.",
+             "Perbaikan gizi tetap penting di usia berapa pun, tetapi dampak stunting sulit dipulihkan sepenuhnya, sehingga pencegahan dini jauh lebih efektif."),
+        ]
+        for m, f in mitos:
+            with st.expander(f"Mitos: {m}"):
+                st.write(f"**Fakta:** {f}")
 
-            with tab_kelola:
-                manual = baca_manual()
-                if manual.empty:
-                    st.info("Belum ada data manual.")
-                else:
-                    st.dataframe(manual, use_container_width=True)
-                    hapus = st.multiselect(
-                        "Pilih baris yang akan dihapus (nomor indeks)", manual.index.tolist()
-                    )
-                    if hapus and st.button("🗑️ Hapus baris terpilih"):
-                        manual.drop(index=hapus).to_csv(FILE_MANUAL, index=False)
-                        muat_data.clear()
-                        st.rerun()
-                    st.download_button(
-                        "⬇️ Download Backup CSV", manual.to_csv(index=False).encode("utf-8"),
-                        "backup_data_stunting.csv", "text/csv",
-                    )
-                    st.caption(
-                        "Penyimpanan file di Streamlit Cloud bersifat sementara dan bisa hilang saat aplikasi "
-                        "restart. Unduh backup secara rutin."
-                    )
+    with tab6:
+        st.subheader("Sumber informasi")
+        st.markdown(
+            "- WHO Child Growth Standards (2006) dan WHO Growth Reference 5–19 tahun (2007).\n"
+            "- Peraturan Menteri Kesehatan No. 2 Tahun 2020 tentang Standar Antropometri Anak.\n"
+            "- Peraturan Presiden No. 72 Tahun 2021 tentang Percepatan Penurunan Stunting.\n"
+            "- Kementerian Kesehatan RI (Survei Status Gizi Indonesia dan Survei Kesehatan Indonesia).\n"
+            "- Badan Pusat Statistik (BPS)."
+        )
+        st.caption("Informasi ini bersifat edukasi dan tidak menggantikan pemeriksaan atau saran tenaga kesehatan.")
 
 # =====================================
 # 11. FOOTER
