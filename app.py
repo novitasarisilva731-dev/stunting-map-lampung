@@ -8,7 +8,13 @@ import pandas as pd
 import pydeck as pdk
 import streamlit as st
 from sklearn.cluster import KMeans
-from sklearn.metrics import silhouette_score
+from sklearn.decomposition import PCA
+from sklearn.metrics import (
+    calinski_harabasz_score,
+    davies_bouldin_score,
+    silhouette_score,
+)
+from sklearn.preprocessing import StandardScaler
 
 # =====================================
 # 1. KONFIGURASI
@@ -22,7 +28,13 @@ KOLOM_MANUAL = [
     "kabupaten_kota", "tahun", "jumlah_balita",
     "jumlah_stunting", "persentase", "sumber",
 ]
-TARGET_NASIONAL = 14.0  # target prevalensi stunting nasional (%)
+TARGET_NASIONAL = 14.2  # target RPJMN 2029 (%)
+SUMBER_TAHUN = {2023: "SKI 2023"}  # tahun lain: SSGI
+
+# Parameter K-Means (sesuai Bab 3 proposal)
+K_MIN, K_MAX, K_DEFAULT = 2, 6, 2
+N_INIT = 50
+SEED = 42
 
 KOORDINAT = {
     "Lampung Barat": (-5.04, 104.07), "Tanggamus": (-5.49, 104.62),
@@ -94,6 +106,11 @@ def warna_titik(p):
     return [215, 40, 40, 190]
 
 
+def hex_ke_rgba(hex_warna, alpha=200):
+    h = hex_warna.lstrip("#")
+    return [int(h[i:i + 2], 16) for i in (0, 2, 4)] + [alpha]
+
+
 def baca_penelitian():
     if not os.path.exists(FILE_PENELITIAN):
         return pd.DataFrame()
@@ -108,12 +125,13 @@ def baca_penelitian():
     for kolom in df.columns:
         cocok = re.search(r"(20\d{2})_pct$", kolom)
         if cocok:
+            tahun = int(cocok.group(1))
             b = df[["kabupaten_kota", kolom]].copy()
             b.columns = ["kabupaten_kota", "persentase"]
-            b["tahun"] = int(cocok.group(1))
+            b["tahun"] = tahun
             b["jumlah_balita"] = np.nan
             b["jumlah_stunting"] = np.nan
-            b["sumber"] = "Data penelitian"
+            b["sumber"] = SUMBER_TAHUN.get(tahun, f"SSGI {tahun}")
             b["jenis_data"] = "Data penelitian"
             bagian.append(b)
     return pd.concat(bagian, ignore_index=True) if bagian else pd.DataFrame()
@@ -158,6 +176,86 @@ def muat_data(sig_penelitian, sig_manual):
     hasil = hasil.drop_duplicates(["kabupaten_kota", "tahun"], keep="last")
     hasil["kategori_who"] = hasil["persentase"].map(kategori_who)
     return hasil.sort_values(["tahun", "kabupaten_kota"]).reset_index(drop=True)
+
+
+# ---------- K-Means (mengikuti Bab 3 proposal) ----------
+PALET = {
+    2: ["#2ea043", "#d72828"],
+    3: ["#2ea043", "#f0be00", "#d72828"],
+    4: ["#2ea043", "#f0be00", "#f07800", "#d72828"],
+    5: ["#2ea043", "#8cc63f", "#f0be00", "#f07800", "#d72828"],
+    6: ["#2ea043", "#8cc63f", "#f0be00", "#f07800", "#d72828", "#8b0000"],
+}
+
+
+def nama_klaster(k):
+    """Nama klaster dari terendah ke tertinggi."""
+    if k == 2:
+        return ["Rendah", "Tinggi"]
+    if k == 3:
+        return ["Rendah", "Sedang", "Tinggi"]
+    if k == 4:
+        return ["Rendah", "Sedang", "Tinggi", "Sangat tinggi"]
+    return [f"Tingkat {i + 1}" for i in range(k)]
+
+
+def siapkan_matriks(data, tahun_dipakai):
+    """Ubah data panjang menjadi matriks wilayah x tahun (hanya wilayah yang lengkap)."""
+    sub = data[data["tahun"].isin(tahun_dipakai)]
+    pivot = sub.pivot_table(index="kabupaten_kota", columns="tahun", values="persentase")
+    lengkap = pivot.dropna()
+    dibuang = sorted(set(pivot.index) - set(lengkap.index))
+    return lengkap, dibuang
+
+
+def sapuan_k(Z):
+    """Elbow dan Silhouette untuk k = K_MIN..K_MAX."""
+    baris = []
+    for kk in range(K_MIN, min(K_MAX, len(Z) - 1) + 1):
+        m = KMeans(n_clusters=kk, random_state=SEED, n_init=N_INIT).fit(Z)
+        baris.append({
+            "k": kk,
+            "inertia": float(m.inertia_),
+            "silhouette": float(silhouette_score(Z, m.labels_)),
+        })
+    return pd.DataFrame(baris)
+
+
+def jalankan_kmeans(matriks, k):
+    """Standardisasi z-score, K-Means, indeks validasi, label dari skor komposit, dan PCA."""
+    Z = StandardScaler().fit_transform(matriks.values)
+    model = KMeans(n_clusters=k, random_state=SEED, n_init=N_INIT).fit(Z)
+
+    hasil = matriks.copy()
+    hasil["skor_komposit"] = Z.mean(axis=1)  # rata-rata z-score semua tahun/indikator
+    hasil["cluster"] = model.labels_
+    urut = hasil.groupby("cluster")["skor_komposit"].mean().sort_values().index
+    nama = nama_klaster(k)
+    hasil["kategori"] = hasil["cluster"].map(dict(zip(urut, nama)))
+
+    indeks = {
+        "silhouette": float(silhouette_score(Z, model.labels_)),
+        "davies_bouldin": float(davies_bouldin_score(Z, model.labels_)),
+        "calinski_harabasz": float(calinski_harabasz_score(Z, model.labels_)),
+        "inertia": float(model.inertia_),
+    }
+
+    pca = PCA(n_components=2, random_state=SEED)
+    koord = pca.fit_transform(Z)
+    hasil["PC1"], hasil["PC2"] = koord[:, 0], koord[:, 1]
+    var = pca.explained_variance_ratio_ * 100
+    return hasil.reset_index(), indeks, var, Z
+
+
+def tafsir_silhouette(s):
+    """Kategori Kaufman dan Rousseeuw (1990)."""
+    if s > 0.70:
+        return "struktur kuat"
+    if s > 0.50:
+        return "struktur wajar"
+    if s > 0.25:
+        return "struktur lemah"
+    return "struktur tidak substansial"
 
 
 # Tabel tinggi/panjang badan menurut umur (TB/U atau PB/U), satuan cm.
@@ -338,7 +436,7 @@ if menu == "Beranda":
     st.markdown(
         """<div class="hero"><h1>🌱 STUNTING LAMPUNG</h1>
         <p>Portal informasi dan pemantauan stunting di kabupaten/kota Provinsi Lampung:
-        data, peta sebaran, pengelompokan K-Means, dan edukasi.</p></div>""",
+        data, peta sebaran, pengelompokan wilayah rawan dengan K-Means, dan edukasi.</p></div>""",
         unsafe_allow_html=True,
     )
 
@@ -359,7 +457,8 @@ if menu == "Beranda":
 
         c1, c2, c3, c4 = st.columns(4)
         c1.metric("Wilayah Terdata", df["kabupaten_kota"].nunique())
-        c2.metric(f"Rata-rata {terbaru}", f"{rata_now:.2f}%", delta, delta_color="inverse")
+        c2.metric(f"Rata-rata {terbaru}", f"{rata_now:.2f}%", delta, delta_color="inverse",
+                  help="Rata-rata sederhana 15 kabupaten/kota, bukan angka resmi prevalensi provinsi.")
         c3.metric("Tertinggi", f"{tertinggi['persentase']:.1f}%", tertinggi["kabupaten_kota"], delta_color="off")
         c4.metric("Terendah", f"{terendah['persentase']:.1f}%", terendah["kabupaten_kota"], delta_color="off")
 
@@ -381,10 +480,10 @@ if menu == "Beranda":
                 color="red", strokeDash=[6, 4]
             ).encode(x="x:Q")
             st.altair_chart(bar + garis, use_container_width=True)
-            st.caption(f"Garis putus-putus merah: target nasional {TARGET_NASIONAL:.0f}%.")
+            st.caption(f"Garis putus-putus merah: target nasional RPJMN 2029 ({TARGET_NASIONAL:.1f}%).".replace(".", ",", 1))
 
         with kanan:
-            st.subheader("Tren Rata-rata Provinsi")
+            st.subheader("Tren Rata-rata 15 Kabupaten/Kota")
             tren = df.groupby("tahun", as_index=False)["persentase"].mean()
             line = (
                 alt.Chart(tren)
@@ -396,13 +495,15 @@ if menu == "Beranda":
                 )
             )
             st.altair_chart(line, use_container_width=True)
+            st.caption("Rata-rata sederhana antarwilayah, bukan prevalensi resmi tingkat provinsi.")
 
     st.divider()
     st.subheader("Tujuan Website")
     st.write(
         "1. Menyediakan informasi stunting di Provinsi Lampung.\n"
         "2. Menampilkan data berdasarkan kabupaten/kota.\n"
-        "3. Mengelompokkan wilayah menggunakan metode K-Means.\n"
+        "3. Mengelompokkan wilayah rawan stunting menggunakan K-Means Clustering "
+        "(peta dan tabel pengelompokan, profil tiap klaster).\n"
         "4. Memberikan informasi dan edukasi kepada masyarakat."
     )
 
@@ -461,6 +562,11 @@ elif menu == "Data Stunting":
                 "hasil_pencarian_stunting.csv", "text/csv",
             )
             st.caption("Kategori WHO: <2,5% sangat rendah; 2,5–<10% rendah; 10–<20% sedang; 20–<30% tinggi; ≥30% sangat tinggi.")
+            st.caption(
+                "Sumber data: SSGI (2021, 2022, 2024) dan SKI (2023), Kementerian Kesehatan RI. "
+                "Rancangan survei SSGI dan SKI tidak sama persis, sehingga perbandingan antartahun perlu dilakukan dengan hati-hati. "
+                "Kategori WHO di halaman ini berbeda dari label klaster K-Means."
+            )
 
         with tab_tren:
             pilih = st.multiselect(
@@ -493,124 +599,273 @@ elif menu == "Peta Wilayah":
     if df.empty:
         st.info("Belum ada data wilayah.")
     else:
-        tahun_peta = st.selectbox("Pilih Tahun", sorted(df["tahun"].unique(), reverse=True))
-        peta = df[df["tahun"] == tahun_peta].copy()
-        peta["latitude"] = peta["kabupaten_kota"].map(lambda x: KOORDINAT.get(x, (np.nan, np.nan))[0])
-        peta["longitude"] = peta["kabupaten_kota"].map(lambda x: KOORDINAT.get(x, (np.nan, np.nan))[1])
-        peta = peta.dropna(subset=["latitude", "longitude"])
+        mode = st.radio(
+            "Warna titik berdasarkan",
+            ["Klaster K-Means (wilayah rawan)", "Ambang WHO (per tahun)"],
+            horizontal=True,
+        )
 
-        if peta.empty:
-            st.warning("Koordinat wilayah belum tersedia.")
+        koord_ok = lambda nama, i: KOORDINAT.get(nama, (np.nan, np.nan))[i]
+
+        if mode.startswith("Klaster"):
+            semua_tahun = sorted(df["tahun"].unique().tolist())
+            c1, c2 = st.columns([3, 1])
+            tahun_dipakai = c1.multiselect("Tahun yang dipakai", semua_tahun, default=semua_tahun)
+            k_peta = c2.select_slider("Jumlah klaster (k)", options=list(range(K_MIN, K_MAX + 1)), value=K_DEFAULT)
+
+            if len(tahun_dipakai) < 2:
+                st.warning("Pilih minimal dua tahun agar pengelompokan bermakna.")
+            else:
+                matriks, dibuang = siapkan_matriks(df, tahun_dipakai)
+                if len(matriks) <= k_peta:
+                    st.warning("Data lengkap belum cukup untuk membentuk klaster sebanyak itu.")
+                else:
+                    hasil, indeks, var, _ = jalankan_kmeans(matriks, k_peta)
+                    nama = nama_klaster(k_peta)
+                    warna_map = dict(zip(nama, PALET[k_peta]))
+
+                    peta = hasil.copy()
+                    peta["latitude"] = peta["kabupaten_kota"].map(lambda x: koord_ok(x, 0))
+                    peta["longitude"] = peta["kabupaten_kota"].map(lambda x: koord_ok(x, 1))
+                    peta = peta.dropna(subset=["latitude", "longitude"])
+                    peta["warna"] = peta["kategori"].map(lambda c: hex_ke_rgba(warna_map[c]))
+                    peta["radius"] = 14000
+                    peta["rata2"] = peta[tahun_dipakai].mean(axis=1).map(lambda v: f"{v:.2f}%")
+
+                    layer = pdk.Layer(
+                        "ScatterplotLayer",
+                        data=peta[["kabupaten_kota", "kategori", "rata2", "latitude", "longitude", "warna", "radius"]],
+                        get_position="[longitude, latitude]",
+                        get_fill_color="warna",
+                        get_radius="radius",
+                        pickable=True,
+                    )
+                    st.pydeck_chart(
+                        pdk.Deck(
+                            layers=[layer],
+                            initial_view_state=pdk.ViewState(latitude=-4.9, longitude=105.1, zoom=7.2),
+                            tooltip={"text": "{kabupaten_kota}\nKlaster: {kategori}\nRata-rata stunting: {rata2}"},
+                        ),
+                        use_container_width=True,
+                    )
+                    legenda = " &nbsp; ".join(
+                        f"<span style='color:{warna_map[n]}'>●</span> {n}" for n in nama
+                    )
+                    st.markdown(legenda, unsafe_allow_html=True)
+                    tabel = hasil[["kabupaten_kota", "kategori"] + list(tahun_dipakai)].copy()
+                    tabel["urut"] = tabel["kategori"].map({n: i for i, n in enumerate(nama)})
+                    tabel = tabel.sort_values(["urut", "kabupaten_kota"], ascending=[False, True]).drop(columns="urut")
+                    st.dataframe(tabel, use_container_width=True, hide_index=True)
+                    if dibuang:
+                        st.caption("Tidak diikutkan karena data tahun terpilih tidak lengkap: " + ", ".join(dibuang) + ".")
+                    st.caption(
+                        "Label klaster bersifat relatif terhadap data yang dipakai (berdasarkan skor komposit z-score), "
+                        "bukan kategori resmi WHO atau pemerintah. Titik menunjukkan perkiraan pusat wilayah, "
+                        "bukan batas administrasi."
+                    )
         else:
-            peta["warna"] = peta["persentase"].map(warna_titik)
-            peta["radius"] = 6000 + peta["persentase"] * 700
-            peta["label"] = peta["persentase"].map(lambda v: f"{v:.2f}%")
+            tahun_peta = st.selectbox("Pilih Tahun", sorted(df["tahun"].unique(), reverse=True))
+            peta = df[df["tahun"] == tahun_peta].copy()
+            peta["latitude"] = peta["kabupaten_kota"].map(lambda x: koord_ok(x, 0))
+            peta["longitude"] = peta["kabupaten_kota"].map(lambda x: koord_ok(x, 1))
+            peta = peta.dropna(subset=["latitude", "longitude"])
 
-            layer = pdk.Layer(
-                "ScatterplotLayer",
-                data=peta[["kabupaten_kota", "label", "kategori_who", "latitude", "longitude", "warna", "radius"]],
-                get_position="[longitude, latitude]",
-                get_fill_color="warna",
-                get_radius="radius",
-                pickable=True,
-            )
-            st.pydeck_chart(
-                pdk.Deck(
-                    layers=[layer],
-                    initial_view_state=pdk.ViewState(latitude=-4.9, longitude=105.1, zoom=7.2),
-                    tooltip={"text": "{kabupaten_kota}\nStunting: {label}\nKategori WHO: {kategori_who}"},
-                ),
-                use_container_width=True,
-            )
-            st.markdown(
-                "🟢 < 10% &nbsp; 🟡 10–<20% &nbsp; 🟠 20–<30% &nbsp; 🔴 ≥ 30% "
-                "&nbsp;(ukuran titik mengikuti besar persentase)"
-            )
-            st.dataframe(
-                peta[["kabupaten_kota", "tahun", "persentase", "kategori_who"]].sort_values("persentase", ascending=False),
-                use_container_width=True, hide_index=True,
-            )
-            st.caption("Titik menunjukkan perkiraan pusat wilayah, bukan batas administrasi atau peta choropleth.")
+            if peta.empty:
+                st.warning("Koordinat wilayah belum tersedia.")
+            else:
+                peta["warna"] = peta["persentase"].map(warna_titik)
+                peta["radius"] = 6000 + peta["persentase"] * 700
+                peta["label"] = peta["persentase"].map(lambda v: f"{v:.2f}%")
+
+                layer = pdk.Layer(
+                    "ScatterplotLayer",
+                    data=peta[["kabupaten_kota", "label", "kategori_who", "latitude", "longitude", "warna", "radius"]],
+                    get_position="[longitude, latitude]",
+                    get_fill_color="warna",
+                    get_radius="radius",
+                    pickable=True,
+                )
+                st.pydeck_chart(
+                    pdk.Deck(
+                        layers=[layer],
+                        initial_view_state=pdk.ViewState(latitude=-4.9, longitude=105.1, zoom=7.2),
+                        tooltip={"text": "{kabupaten_kota}\nStunting: {label}\nKategori WHO: {kategori_who}"},
+                    ),
+                    use_container_width=True,
+                )
+                st.markdown(
+                    "🟢 < 10% &nbsp; 🟡 10–<20% &nbsp; 🟠 20–<30% &nbsp; 🔴 ≥ 30% "
+                    "&nbsp;(ukuran titik mengikuti besar persentase)"
+                )
+                st.dataframe(
+                    peta[["kabupaten_kota", "tahun", "persentase", "kategori_who"]].sort_values("persentase", ascending=False),
+                    use_container_width=True, hide_index=True,
+                )
+                st.caption(
+                    "Warna di mode ini mengikuti ambang prevalensi WHO untuk satu tahun, sehingga bisa berbeda dari "
+                    "pengelompokan K-Means yang memakai pola beberapa tahun. Titik menunjukkan perkiraan pusat wilayah."
+                )
 
 # =====================================
 # 7. K-MEANS
 # =====================================
 elif menu == "Hasil K-Means":
-    st.title("📈 Hasil Pengelompokan K-Means")
-    st.write("Pengelompokan wilayah berdasarkan persentase stunting pada tahun yang dipilih.")
+    st.title("📈 Hasil Pengelompokan Wilayah Rawan Stunting (K-Means)")
+    st.write(
+        "Pengelompokan 15 kabupaten/kota berdasarkan prevalensi stunting beberapa tahun. "
+        "Tahapan mengikuti metode penelitian: standardisasi z-score, penentuan k dengan Elbow Method dan "
+        "Silhouette Coefficient, K-Means dengan 50 kali inisialisasi, lalu evaluasi dengan tiga indeks validasi."
+    )
 
     if df.empty:
         st.info("Masukkan data terlebih dahulu.")
     else:
-        c1, c2 = st.columns(2)
-        tahun_k = c1.selectbox("Tahun Analisis", sorted(df["tahun"].unique(), reverse=True))
-        k = c2.select_slider("Jumlah cluster (k)", options=[2, 3, 4], value=3)
+        semua_tahun = sorted(df["tahun"].unique().tolist())
+        c1, c2 = st.columns([3, 1])
+        tahun_dipakai = c1.multiselect("Tahun yang dipakai sebagai fitur", semua_tahun, default=semua_tahun)
+        k = c2.select_slider("Jumlah klaster (k)", options=list(range(K_MIN, K_MAX + 1)), value=K_DEFAULT)
 
-        data = df[df["tahun"] == tahun_k].copy()
-
-        if len(data) < k or data["persentase"].nunique() < k:
-            st.warning(f"Data tidak cukup untuk membentuk {k} cluster (butuh minimal {k} wilayah dengan nilai berbeda).")
+        if len(tahun_dipakai) < 2:
+            st.warning("Pilih minimal dua tahun sebagai fitur.")
         else:
-            X = data[["persentase"]].values  # 1 variabel: penskalaan tidak mengubah hasil
-            model = KMeans(n_clusters=k, random_state=42, n_init=10).fit(X)
-            data["cluster"] = model.labels_
+            matriks, dibuang = siapkan_matriks(df, tahun_dipakai)
+            if dibuang:
+                st.warning("Wilayah berikut tidak diikutkan karena data tahun terpilih tidak lengkap: " + ", ".join(dibuang) + ".")
 
-            urut = data.groupby("cluster")["persentase"].mean().sort_values().index
-            nama = {2: ["Rendah", "Tinggi"], 3: ["Rendah", "Sedang", "Tinggi"],
-                    4: ["Rendah", "Sedang", "Tinggi", "Sangat tinggi"]}[k]
-            data["kategori"] = data["cluster"].map(dict(zip(urut, nama)))
+            if len(matriks) <= k:
+                st.warning(f"Data lengkap hanya {len(matriks)} wilayah, belum cukup untuk k = {k}.")
+            else:
+                Z = StandardScaler().fit_transform(matriks.values)
+                tabel_k = sapuan_k(Z)
+                hasil, indeks, var, _ = jalankan_kmeans(matriks, k)
+                nama = nama_klaster(k)
+                warna_map = dict(zip(nama, PALET[k]))
+                skala_warna = alt.Scale(domain=nama, range=PALET[k])
 
-            sil = silhouette_score(X, model.labels_)
-            m1, m2, m3 = st.columns(3)
-            m1.metric("Jumlah wilayah", len(data))
-            m2.metric("Silhouette score", f"{sil:.2f}", help="Makin mendekati 1 berarti cluster makin terpisah jelas.")
-            m3.metric("Inertia (SSE)", f"{model.inertia_:.1f}")
+                tab_k, tab_hasil, tab_eval = st.tabs(
+                    ["1️⃣ Penentuan k", "2️⃣ Hasil dan profil klaster", "3️⃣ Evaluasi klaster"]
+                )
 
-            warna_kat = alt.Scale(domain=nama, range=["#2ea043", "#f0be00", "#f07800", "#d72828"][: len(nama)] if k == 4
-                                  else (["#2ea043", "#d72828"] if k == 2 else ["#2ea043", "#f0be00", "#d72828"]))
-
-            kiri, kanan = st.columns([3, 2])
-            with kiri:
-                st.subheader("Sebaran Wilayah")
-                ch = (
-                    alt.Chart(data)
-                    .mark_bar(cornerRadiusEnd=4)
-                    .encode(
-                        x=alt.X("persentase:Q", title="Persentase (%)"),
-                        y=alt.Y("kabupaten_kota:N", sort="-x", title=None),
-                        color=alt.Color("kategori:N", scale=warna_kat, title="Cluster"),
-                        tooltip=["kabupaten_kota", "persentase", "kategori"],
+                # ---- Penentuan k ----
+                with tab_k:
+                    st.subheader("Elbow Method dan Silhouette Coefficient")
+                    k_terbaik = int(tabel_k.loc[tabel_k["silhouette"].idxmax(), "k"])
+                    st.write(
+                        f"Silhouette tertinggi pada **k = {k_terbaik}** "
+                        f"({tabel_k['silhouette'].max():.3f}). "
+                        f"Saat ini k yang dipakai: **{k}**."
                     )
-                )
-                st.altair_chart(ch, use_container_width=True)
-            with kanan:
-                st.subheader("Ringkasan Cluster")
-                ring = (
-                    data.groupby("kategori")["persentase"]
-                    .agg(Jumlah="count", Rata_rata="mean", Min="min", Maks="max")
-                    .round(2).reindex(nama)
-                )
-                st.dataframe(ring, use_container_width=True)
+                    g1, g2 = st.columns(2)
+                    with g1:
+                        elbow = (
+                            alt.Chart(tabel_k)
+                            .mark_line(point=True, color="#1f77b4")
+                            .encode(
+                                x=alt.X("k:O", title="Jumlah klaster (k)"),
+                                y=alt.Y("inertia:Q", title="Inertia (WCSS)", scale=alt.Scale(zero=False)),
+                                tooltip=["k", alt.Tooltip("inertia:Q", format=".2f")],
+                            )
+                            .properties(title="Elbow Method", height=300)
+                        )
+                        st.altair_chart(elbow, use_container_width=True)
+                    with g2:
+                        sil = (
+                            alt.Chart(tabel_k)
+                            .mark_line(point=True, color="#2ca02c")
+                            .encode(
+                                x=alt.X("k:O", title="Jumlah klaster (k)"),
+                                y=alt.Y("silhouette:Q", title="Skor", scale=alt.Scale(zero=False)),
+                                tooltip=["k", alt.Tooltip("silhouette:Q", format=".3f")],
+                            )
+                            .properties(title="Silhouette Coefficient", height=300)
+                        )
+                        st.altair_chart(sil, use_container_width=True)
+                    st.dataframe(
+                        tabel_k.round({"inertia": 2, "silhouette": 3}),
+                        hide_index=True, use_container_width=True,
+                    )
 
-            st.subheader("Daftar Wilayah per Cluster")
-            st.dataframe(
-                data[["kabupaten_kota", "persentase", "kategori"]].sort_values("persentase", ascending=False),
-                use_container_width=True, hide_index=True,
-            )
+                # ---- Hasil ----
+                with tab_hasil:
+                    m1, m2, m3 = st.columns(3)
+                    m1.metric("Jumlah wilayah dianalisis", len(hasil))
+                    m2.metric("Jumlah klaster", k)
+                    m3.metric("Tahun sebagai fitur", ", ".join(str(t) for t in tahun_dipakai))
 
-            with st.expander("Bantu pilih k: perbandingan silhouette"):
-                baris = []
-                for kk in (2, 3, 4):
-                    if len(data) > kk and data["persentase"].nunique() >= kk:
-                        mm = KMeans(n_clusters=kk, random_state=42, n_init=10).fit(X)
-                        baris.append({"k": kk, "silhouette": round(silhouette_score(X, mm.labels_), 3),
-                                      "inertia": round(mm.inertia_, 2)})
-                st.dataframe(pd.DataFrame(baris), hide_index=True)
+                    kiri, kanan = st.columns([3, 2])
+                    with kiri:
+                        st.subheader("Sebaran Klaster (PCA)")
+                        titik = (
+                            alt.Chart(hasil)
+                            .mark_circle(size=140)
+                            .encode(
+                                x=alt.X("PC1:Q", title=f"PC1 ({var[0]:.1f}%)"),
+                                y=alt.Y("PC2:Q", title=f"PC2 ({var[1]:.1f}%)"),
+                                color=alt.Color("kategori:N", scale=skala_warna, title="Tingkat kerawanan"),
+                                tooltip=["kabupaten_kota", "kategori"],
+                            )
+                        )
+                        teks = (
+                            alt.Chart(hasil)
+                            .mark_text(align="left", dx=8, dy=-6, fontSize=11)
+                            .encode(x="PC1:Q", y="PC2:Q", text="kabupaten_kota:N")
+                        )
+                        st.altair_chart((titik + teks).properties(height=420), use_container_width=True)
+                    with kanan:
+                        st.subheader("Profil Klaster")
+                        profil = hasil.groupby("kategori")[list(tahun_dipakai)].mean().round(1)
+                        profil.insert(0, "Jumlah wilayah", hasil.groupby("kategori").size())
+                        profil = profil.reindex(nama)
+                        profil.columns = [str(c) for c in profil.columns]
+                        st.dataframe(profil, use_container_width=True)
+                        st.caption("Nilai tahun = rata-rata prevalensi stunting (%) anggota klaster.")
 
-            st.caption(
-                "Analisis ini memakai satu variabel (persentase stunting). Label cluster bersifat relatif "
-                "terhadap data tahun terpilih dan bukan kategori resmi WHO atau pemerintah."
-            )
+                    st.subheader("Daftar Wilayah per Klaster")
+                    ringkas = []
+                    for n in reversed(nama):
+                        anggota = hasil.loc[hasil["kategori"] == n, "kabupaten_kota"].tolist()
+                        ringkas.append({"Tingkat kerawanan": n, "Jumlah": len(anggota), "Wilayah": ", ".join(anggota)})
+                    st.dataframe(pd.DataFrame(ringkas), hide_index=True, use_container_width=True)
+
+                    detail = hasil[["kabupaten_kota"] + list(tahun_dipakai) + ["kategori"]].copy()
+                    detail.columns = ["Kabupaten/Kota"] + [str(t) for t in tahun_dipakai] + ["Tingkat Kerawanan"]
+                    st.dataframe(detail.sort_values("Tingkat Kerawanan"), hide_index=True, use_container_width=True)
+                    st.download_button(
+                        "⬇️ Unduh hasil pengelompokan (CSV)",
+                        detail.to_csv(index=False).encode("utf-8"),
+                        "hasil_kmeans_stunting_lampung.csv", "text/csv",
+                    )
+                    st.caption(
+                        "Label tingkat kerawanan diberikan dari skor komposit (rata-rata z-score semua tahun) tiap klaster, "
+                        "jadi bersifat relatif terhadap data yang dipakai."
+                    )
+
+                # ---- Evaluasi ----
+                with tab_eval:
+                    st.subheader("Indeks Validasi Klaster")
+                    e1, e2, e3 = st.columns(3)
+                    e1.metric("Silhouette Coefficient", f"{indeks['silhouette']:.3f}",
+                              help="Mendekati 1 lebih baik.")
+                    e2.metric("Davies-Bouldin Index", f"{indeks['davies_bouldin']:.3f}",
+                              help="Makin kecil makin baik.")
+                    e3.metric("Calinski-Harabasz Index", f"{indeks['calinski_harabasz']:.3f}",
+                              help="Makin besar makin baik.")
+                    st.write(
+                        f"Nilai Silhouette {indeks['silhouette']:.3f} termasuk kategori "
+                        f"**{tafsir_silhouette(indeks['silhouette'])}** (Kaufman dan Rousseeuw, 1990)."
+                    )
+                    st.dataframe(
+                        pd.DataFrame({
+                            "Silhouette": ["0,71 – 1,00", "0,51 – 0,70", "0,26 – 0,50", "≤ 0,25"],
+                            "Tafsir": ["Struktur kuat", "Struktur wajar", "Struktur lemah", "Struktur tidak substansial"],
+                        }),
+                        hide_index=True, use_container_width=True,
+                    )
+                    st.caption(
+                        "Parameter: standardisasi z-score, jarak Euclidean, "
+                        f"{N_INIT} kali inisialisasi acak, random_state = {SEED}. "
+                        "Data 2023 berasal dari SKI sedangkan tahun lain dari SSGI, sehingga hasil perlu ditafsirkan hati-hati."
+                    )
 
 # =====================================
 # 8. KALKULATOR PERTUMBUHAN
@@ -619,7 +874,8 @@ elif menu == "Kalkulator Pertumbuhan":
     st.title("🧮 Kalkulator Status Tinggi Badan (Stunting)")
     st.write(
         "Masukkan data anak untuk mengetahui apakah tinggi badannya tergolong **stunting (pendek)** "
-        "atau normal, berdasarkan standar WHO (z-score tinggi/panjang badan menurut umur, TB/U)."
+        "atau normal, berdasarkan standar WHO (z-score tinggi/panjang badan menurut umur, TB/U). "
+        "Fitur ini melengkapi edukasi dan skrining mandiri bagi masyarakat."
     )
     st.info(
         "Stunting ditentukan dari **tinggi badan dibandingkan umur dan jenis kelamin**, bukan dari berat badan. "
@@ -860,7 +1116,7 @@ elif menu == "Informasi Stunting":
         st.caption("Informasi ini bersifat edukasi dan tidak menggantikan pemeriksaan atau saran tenaga kesehatan.")
 
 # =====================================
-# 11. FOOTER
+# 10. FOOTER
 # =====================================
 st.sidebar.divider()
 st.sidebar.caption("Portal Informasi Stunting Provinsi Lampung")
