@@ -1,619 +1,450 @@
 import streamlit as st
 import pandas as pd
 import numpy as np
-import os
-import re
-from datetime import date
+import plotly.express as px
+from pathlib import Path
 from sklearn.cluster import KMeans
 from sklearn.preprocessing import StandardScaler
 
-# =====================================
+# ==========================================
 # 1. KONFIGURASI WEBSITE
-# =====================================
+# ==========================================
 
 st.set_page_config(
-    page_title="Stunting Lampung",
+    page_title="Stunting Map Lampung",
     page_icon="🌱",
     layout="wide"
 )
 
-FILE_PENELITIAN = "data_stunting_lampung.csv"
-FILE_MANUAL = "data_stunting_manual.csv"
-
-KOLOM_MANUAL = [
-    "kabupaten_kota", "tahun", "jumlah_balita",
-    "jumlah_stunting", "persentase", "sumber"
-]
-
-WILAYAH = [
-    "Lampung Barat", "Tanggamus", "Lampung Selatan",
-    "Lampung Timur", "Lampung Tengah", "Lampung Utara",
-    "Way Kanan", "Tulang Bawang", "Pesawaran",
-    "Pringsewu", "Mesuji", "Tulang Bawang Barat",
-    "Pesisir Barat", "Bandar Lampung", "Metro"
-]
-
-# Koordinat perkiraan pusat kabupaten/kota
-KOORDINAT = {
-    "Lampung Barat": (-5.04, 104.07),
-    "Tanggamus": (-5.49, 104.62),
-    "Lampung Selatan": (-5.74, 105.59),
-    "Lampung Timur": (-5.06, 105.55),
-    "Lampung Tengah": (-4.99, 105.20),
-    "Lampung Utara": (-4.83, 104.88),
-    "Way Kanan": (-4.47, 104.53),
-    "Tulang Bawang": (-4.49, 105.23),
-    "Pesawaran": (-5.38, 105.07),
-    "Pringsewu": (-5.36, 104.97),
-    "Mesuji": (-4.00, 105.35),
-    "Tulang Bawang Barat": (-4.52, 105.11),
-    "Pesisir Barat": (-5.19, 103.94),
-    "Bandar Lampung": (-5.43, 105.26),
-    "Metro": (-5.11, 105.31)
-}
-
-# =====================================
-# 2. MEMBACA DATA PENELITIAN
-# =====================================
-
-def baca_penelitian():
-
-    if not os.path.exists(FILE_PENELITIAN):
-        return pd.DataFrame()
-
-    df = pd.read_csv(FILE_PENELITIAN)
-
-    if "kabupaten_kota" not in df.columns:
-        return pd.DataFrame()
-
-    daftar = []
-
-    for kolom in df.columns:
-
-        cocok = re.search(r"(20\d{2})_pct$", kolom)
-
-        if cocok:
-
-            tahun = int(cocok.group(1))
-
-            bagian = df[
-                ["kabupaten_kota", kolom]
-            ].copy()
-
-            bagian.columns = [
-                "kabupaten_kota", "persentase"
-            ]
-
-            bagian["tahun"] = tahun
-            bagian["jumlah_balita"] = np.nan
-            bagian["jumlah_stunting"] = np.nan
-            bagian["sumber"] = "Data penelitian"
-            bagian["jenis_data"] = "Data penelitian"
-
-            daftar.append(bagian)
-
-    if not daftar:
-        return pd.DataFrame()
-
-    return pd.concat(daftar, ignore_index=True)
-
-
-# =====================================
-# 3. MEMBACA DATA MANUAL
-# =====================================
-
-def baca_manual():
-
-    if not os.path.exists(FILE_MANUAL):
-        return pd.DataFrame()
-
-    try:
-        return pd.read_csv(FILE_MANUAL)
-    except Exception:
-        return pd.DataFrame()
-
-
-def semua_data():
-
-    penelitian = baca_penelitian()
-    manual = baca_manual()
-
-    if not penelitian.empty:
-        penelitian = penelitian.copy()
-
-    if not manual.empty:
-        manual = manual.copy()
-
-    if penelitian.empty and manual.empty:
-        return pd.DataFrame()
-
-    hasil = pd.concat(
-        [penelitian, manual],
-        ignore_index=True
-    )
-
-    hasil["persentase"] = pd.to_numeric(
-        hasil["persentase"], errors="coerce"
-    )
-
-    hasil["tahun"] = pd.to_numeric(
-        hasil["tahun"], errors="coerce"
-    )
-
-    return hasil.dropna(
-        subset=["kabupaten_kota", "tahun", "persentase"]
-    )
-
-
-# =====================================
-# 4. SIDEBAR MENU
-# =====================================
-
-st.sidebar.title("🌱 STUNTING LAMPUNG")
-
-st.sidebar.write(
-    "Portal Informasi dan Pemantauan Stunting "
-    "Provinsi Lampung"
+st.title("🌱 STUNTING MAP LAMPUNG")
+st.caption(
+    "Portal Informasi, Pencarian, dan Analisis Data "
+    "Stunting Provinsi Lampung"
 )
 
+# ==========================================
+# 2. MEMBACA DATA CSV
+# ==========================================
+
+FILE_DATA = Path("data_stunting_lampung.csv")
+
+
+def baca_data():
+
+    if not FILE_DATA.exists():
+        return pd.DataFrame(
+            columns=["Kabupaten/Kota", "Tahun", "Persentase"]
+        )
+
+    df = pd.read_csv(FILE_DATA)
+    df.columns = df.columns.str.strip()
+
+    # Format data lama: satu baris per wilayah,
+    # kolom terpisah untuk setiap tahun.
+    kolom = {c.lower(): c for c in df.columns}
+
+    nama_wilayah = kolom.get("kabupaten_kota")
+
+    if nama_wilayah is None:
+        nama_wilayah = kolom.get("kabupaten/kota")
+
+    if nama_wilayah is None:
+        return pd.DataFrame(
+            columns=["Kabupaten/Kota", "Tahun", "Persentase"]
+        )
+
+    hasil = []
+
+    for c in df.columns:
+        if "stunting" in c.lower():
+            for tahun in range(2021, 2027):
+                if str(tahun) in c:
+                    temp = df[[nama_wilayah, c]].copy()
+                    temp.columns = ["Kabupaten/Kota", "Persentase"]
+                    temp["Tahun"] = tahun
+                    temp["Persentase"] = pd.to_numeric(
+                        temp["Persentase"], errors="coerce"
+                    )
+
+                    hasil.append(temp)
+
+    if not hasil:
+        return pd.DataFrame(
+            columns=["Kabupaten/Kota", "Tahun", "Persentase"]
+        )
+
+    return pd.concat(hasil, ignore_index=True).dropna(
+        subset=["Kabupaten/Kota", "Persentase"]
+    )
+
+
+# ==========================================
+# 3. PENYIMPANAN INPUT PENGGUNA
+# ==========================================
+
+if "data_pengguna" not in st.session_state:
+    st.session_state.data_pengguna = []
+
+data_awal = baca_data()
+
+data_input = pd.DataFrame(
+    st.session_state.data_pengguna,
+    columns=["Kabupaten/Kota", "Tahun", "Persentase"]
+)
+
+data = pd.concat(
+    [data_awal, data_input],
+    ignore_index=True
+)
+
+if not data.empty:
+    data["Tahun"] = pd.to_numeric(
+        data["Tahun"], errors="coerce"
+    )
+    data["Persentase"] = pd.to_numeric(
+        data["Persentase"], errors="coerce"
+    )
+    data = data.dropna(
+        subset=["Kabupaten/Kota", "Tahun", "Persentase"]
+    )
+    data["Kabupaten/Kota"] = (
+        data["Kabupaten/Kota"].astype(str).str.strip()
+    )
+
+
+# ==========================================
+# 4. MENU NAVIGASI
+# ==========================================
+
 menu = st.sidebar.radio(
-    "MENU UTAMA",
+    "MENU WEBSITE",
     [
         "Beranda",
         "Data Stunting",
+        "Input Data",
         "Pencarian Data",
         "Peta Wilayah",
         "Hasil K-Means",
-        "Kalkulator Pertumbuhan",
         "Informasi Stunting"
     ]
 )
 
-df = semua_data()
 
-# =====================================
+# ==========================================
 # 5. BERANDA
-# =====================================
+# ==========================================
 
 if menu == "Beranda":
 
-    st.title("🌱 STUNTING LAMPUNG")
-
-    st.subheader(
-        "Portal Informasi dan Pemantauan Stunting "
-        "di Provinsi Lampung"
-    )
+    st.header("Selamat Datang")
 
     st.write("""
-    Website ini menyediakan informasi mengenai
-    kondisi stunting di kabupaten/kota Provinsi Lampung.
+    Website Stunting Map Lampung merupakan portal
+    informasi yang menyediakan data stunting di
+    kabupaten/kota Provinsi Lampung.
 
-    Pengunjung dapat mencari data stunting, melihat
-    persebaran wilayah, mempelajari hasil analisis
-    K-Means, serta memperoleh informasi mengenai
-    pertumbuhan dan pencegahan stunting.
+    Pengguna dapat melihat data yang tersedia,
+    memasukkan data secara mandiri, mencari informasi
+    berdasarkan wilayah dan tahun, serta melihat
+    hasil pengelompokan menggunakan metode K-Means.
     """)
 
-    st.divider()
+    col1, col2, col3 = st.columns(3)
 
-    if not df.empty:
+    col1.metric(
+        "Jumlah Data",
+        len(data)
+    )
 
-        total_wilayah = df["kabupaten_kota"].nunique()
+    col2.metric(
+        "Jumlah Wilayah",
+        data["Kabupaten/Kota"].nunique()
+        if not data.empty else 0
+    )
 
-        rata_rata = df["persentase"].mean()
-
-        tahun_terbaru = int(df["tahun"].max())
-
-        c1, c2, c3 = st.columns(3)
-
-        c1.metric("Wilayah Terdata", total_wilayah)
-
-        c2.metric(
-            "Rata-rata Persentase",
-            f"{rata_rata:.2f}%"
-        )
-
-        c3.metric("Tahun Terbaru", tahun_terbaru)
-
-        st.subheader("Grafik Data Stunting")
-
-        grafik = df.groupby(
-            "tahun"
-        )["persentase"].mean()
-
-        st.line_chart(grafik)
-
-    else:
-
-        st.info(
-            "Belum ada data yang tersedia."
-        )
-
-    st.divider()
+    col3.metric(
+        "Jumlah Tahun",
+        data["Tahun"].nunique()
+        if not data.empty else 0
+    )
 
     st.subheader("Tujuan Website")
 
     st.write("""
     1. Menyediakan informasi stunting di Provinsi Lampung.
-    2. Menampilkan data berdasarkan kabupaten/kota.
-    3. Mengelompokkan wilayah menggunakan metode K-Means.
-    4. Memberikan informasi dan edukasi kepada masyarakat.
+    2. Memudahkan masyarakat mencari data berdasarkan wilayah.
+    3. Menyediakan fasilitas input data secara mandiri.
+    4. Menampilkan visualisasi dan analisis data stunting.
     """)
 
-# =====================================
-# 6. INPUT DATA ADMIN
-# =====================================
+
+# ==========================================
+# 6. DATA STUNTING
+# ==========================================
 
 elif menu == "Data Stunting":
 
-    st.title("📊 Input Data Stunting")
+    st.header("📊 Data Stunting Provinsi Lampung")
 
-    st.write(
-        "Admin dapat menambahkan data secara manual."
-    )
-
-    # Pengamanan halaman admin menggunakan Secrets
-    password_admin = st.secrets.get(
-        "ADMIN_PASSWORD", ""
-    )
-
-    if not password_admin:
-
-        st.warning(
-            "Halaman admin belum diaktifkan. "
-            "Atur ADMIN_PASSWORD melalui pengaturan "
-            "Secrets di Streamlit Cloud terlebih dahulu."
-        )
-
+    if data.empty:
+        st.info("Belum tersedia data.")
     else:
 
-        password = st.text_input(
-            "Masukkan Password Admin",
-            type="password"
+        tahun = st.selectbox(
+            "Pilih Tahun",
+            sorted(data["Tahun"].unique(), reverse=True)
         )
 
-        if password != password_admin:
+        tampil = data[data["Tahun"] == tahun]
 
-            st.info(
-                "Masukkan password admin untuk membuka "
-                "formulir input data."
-            )
+        st.dataframe(
+            tampil.sort_values("Kabupaten/Kota"),
+            use_container_width=True,
+            hide_index=True
+        )
+
+        fig = px.bar(
+            tampil,
+            x="Kabupaten/Kota",
+            y="Persentase",
+            color="Persentase",
+            title=f"Persentase Stunting Tahun {int(tahun)}",
+            text_auto=".2f"
+        )
+
+        fig.update_layout(
+            xaxis_title="Kabupaten/Kota",
+            yaxis_title="Persentase (%)"
+        )
+
+        st.plotly_chart(fig, use_container_width=True)
+
+        csv = data.to_csv(index=False).encode("utf-8")
+
+        st.download_button(
+            "⬇️ Unduh Data CSV",
+            csv,
+            "data_stunting_lampung.csv",
+            "text/csv"
+        )
+
+
+# ==========================================
+# 7. INPUT DATA PENGGUNA
+# ==========================================
+
+elif menu == "Input Data":
+
+    st.header("📝 Input Data Stunting")
+
+    st.write("""
+    Masukkan data stunting wilayah secara manual.
+    Setelah disimpan, data akan langsung ditampilkan
+    dalam website pada sesi penggunaan ini.
+    """)
+
+    with st.form("form_input"):
+
+        wilayah = st.text_input(
+            "Nama Kabupaten/Kota",
+            placeholder="Contoh: Lampung Selatan"
+        )
+
+        tahun = st.number_input(
+            "Tahun Data",
+            min_value=2021,
+            max_value=2026,
+            value=2024,
+            step=1
+        )
+
+        persentase = st.number_input(
+            "Persentase Stunting (%)",
+            min_value=0.0,
+            max_value=100.0,
+            value=0.0,
+            step=0.1
+        )
+
+        simpan = st.form_submit_button(
+            "Simpan dan Tampilkan Data"
+        )
+
+    if simpan:
+
+        if not wilayah.strip():
+            st.error("Nama kabupaten/kota harus diisi.")
+
+        elif persentase <= 0:
+            st.error("Masukkan persentase yang lebih dari 0.")
 
         else:
 
-            st.success("Akses admin berhasil.")
+            data_baru = {
+                "Kabupaten/Kota": wilayah.strip(),
+                "Tahun": int(tahun),
+                "Persentase": float(persentase)
+            }
 
-            jenis_input = st.radio(
-                "Pilih Jenis Input Data",
-                [
-                    "Persentase Stunting",
-                    "Jumlah Balita dan Balita Stunting"
-                ]
+            st.session_state.data_pengguna.append(data_baru)
+
+            st.success("Data berhasil ditambahkan!")
+
+            st.subheader("Data yang Baru Dimasukkan")
+            st.dataframe(
+                pd.DataFrame([data_baru]),
+                use_container_width=True,
+                hide_index=True
             )
 
-            with st.form("form_input"):
+    st.divider()
 
-                wilayah = st.selectbox(
-                    "Kabupaten/Kota",
-                    WILAYAH
-                )
+    st.subheader("Data yang Sudah Dimasukkan")
 
-                tahun = st.number_input(
-                    "Tahun Data",
-                    min_value=2000,
-                    max_value=2100,
-                    value=2025,
-                    step=1
-                )
+    if st.session_state.data_pengguna:
 
-                if jenis_input == "Persentase Stunting":
+        st.dataframe(
+            pd.DataFrame(st.session_state.data_pengguna),
+            use_container_width=True,
+            hide_index=True
+        )
 
-                    persentase = st.number_input(
-                        "Persentase Stunting (%)",
-                        min_value=0.0,
-                        max_value=100.0,
-                        value=0.0,
-                        step=0.1
-                    )
+    else:
+        st.info("Belum ada data yang dimasukkan pada sesi ini.")
 
-                    jumlah_balita = None
-                    jumlah_stunting = None
 
-                else:
-
-                    jumlah_balita = st.number_input(
-                        "Jumlah Balita",
-                        min_value=1,
-                        step=1
-                    )
-
-                    jumlah_stunting = st.number_input(
-                        "Jumlah Balita Stunting",
-                        min_value=0,
-                        step=1
-                    )
-
-                    persentase = (
-                        jumlah_stunting / jumlah_balita * 100
-                    )
-
-                    st.info(
-                        f"Persentase otomatis: "
-                        f"{persentase:.2f}%"
-                    )
-
-                sumber = st.text_input(
-                    "Sumber Data",
-                    placeholder="Contoh: BPS atau Dinas Kesehatan"
-                )
-
-                simpan = st.form_submit_button(
-                    "💾 SIMPAN DATA",
-                    use_container_width=True
-                )
-
-                if simpan:
-
-                    if not sumber.strip():
-
-                        st.error("Sumber data wajib diisi.")
-
-                    elif (
-                        jumlah_stunting is not None
-                        and jumlah_stunting > jumlah_balita
-                    ):
-
-                        st.error(
-                            "Jumlah balita stunting tidak "
-                            "boleh melebihi jumlah balita."
-                        )
-
-                    elif (
-                        jenis_input == "Persentase Stunting"
-                        and persentase <= 0
-                    ):
-
-                        st.error(
-                            "Masukkan persentase yang valid."
-                        )
-
-                    else:
-
-                        data_baru = pd.DataFrame([{
-                            "kabupaten_kota": wilayah,
-                            "tahun": int(tahun),
-                            "jumlah_balita": jumlah_balita,
-                            "jumlah_stunting": jumlah_stunting,
-                            "persentase": round(
-                                persentase, 2
-                            ),
-                            "sumber": sumber,
-                            "jenis_data": "Data manual"
-                        }])
-
-                        lama = baca_manual()
-
-                        gabungan = pd.concat(
-                            [lama, data_baru],
-                            ignore_index=True
-                        )
-
-                        gabungan.to_csv(
-                            FILE_MANUAL,
-                            index=False
-                        )
-
-                        st.success(
-                            "Data berhasil ditambahkan!"
-                        )
-
-                        st.rerun()
-
-            st.divider()
-
-            st.subheader("Data Manual yang Tersimpan")
-
-            manual = baca_manual()
-
-            if not manual.empty:
-
-                st.dataframe(
-                    manual,
-                    use_container_width=True
-                )
-
-                st.download_button(
-                    "⬇️ Download Backup CSV",
-                    manual.to_csv(
-                        index=False
-                    ).encode("utf-8"),
-                    "backup_data_stunting.csv",
-                    "text/csv"
-                )
-
-            else:
-
-                st.info("Belum ada data manual.")
-
-# =====================================
-# 7. PENCARIAN DATA
-# =====================================
+# ==========================================
+# 8. PENCARIAN DATA
+# ==========================================
 
 elif menu == "Pencarian Data":
 
-    st.title("🔎 Pencarian Data Stunting")
+    st.header("🔎 Pencarian Data Stunting")
 
-    if df.empty:
+    kata = st.text_input(
+        "Masukkan nama kabupaten/kota"
+    )
 
-        st.info("Belum tersedia data.")
+    tahun_cari = st.selectbox(
+        "Pilih Tahun",
+        ["Semua Tahun"] +
+        sorted(data["Tahun"].unique().tolist(), reverse=True)
+        if not data.empty else ["Semua Tahun"]
+    )
 
-    else:
+    hasil = data.copy()
 
-        cari = st.text_input(
-            "Masukkan nama kabupaten/kota"
-        )
-
-        tahun_pilih = st.selectbox(
-            "Pilih Tahun",
-            ["Semua"] + sorted(
-                df["tahun"].astype(int).unique().tolist()
+    if kata:
+        hasil = hasil[
+            hasil["Kabupaten/Kota"].str.contains(
+                kata, case=False, na=False
             )
-        )
+        ]
 
-        hasil = df.copy()
+    if tahun_cari != "Semua Tahun":
+        hasil = hasil[
+            hasil["Tahun"] == tahun_cari
+        ]
 
-        if cari:
+    st.subheader("Hasil Pencarian")
 
-            hasil = hasil[
-                hasil["kabupaten_kota"].str.contains(
-                    cari,
-                    case=False,
-                    na=False
-                )
-            ]
-
-        if tahun_pilih != "Semua":
-
-            hasil = hasil[
-                hasil["tahun"] == tahun_pilih
-            ]
-
-        st.subheader("Hasil Pencarian")
-
+    if hasil.empty:
+        st.warning("Data tidak ditemukan.")
+    else:
         st.dataframe(
             hasil,
-            use_container_width=True
+            use_container_width=True,
+            hide_index=True
         )
 
-        st.write(
-            f"Jumlah data ditemukan: {len(hasil)}"
-        )
 
-# =====================================
-# 8. PETA WILAYAH
-# =====================================
+# ==========================================
+# 9. VISUALISASI WILAYAH
+# ==========================================
 
 elif menu == "Peta Wilayah":
 
-    st.title("🗺️ Peta Sebaran Stunting Lampung")
+    st.header("🗺️ Visualisasi Data Wilayah")
 
-    if df.empty:
-
-        st.info("Belum ada data wilayah.")
+    if data.empty:
+        st.info("Belum tersedia data untuk ditampilkan.")
 
     else:
 
         tahun_peta = st.selectbox(
-            "Pilih Tahun",
-            sorted(df["tahun"].astype(int).unique())
+            "Pilih Tahun Data",
+            sorted(data["Tahun"].unique(), reverse=True)
         )
 
-        peta = df[
-            df["tahun"] == tahun_peta
-        ].copy()
+        wilayah_data = data[
+            data["Tahun"] == tahun_peta
+        ]
 
-        peta = peta.drop_duplicates(
-            subset=["kabupaten_kota"],
-            keep="last"
+        wilayah_data = wilayah_data.groupby(
+            "Kabupaten/Kota", as_index=False
+        )["Persentase"].mean()
+
+        fig = px.bar(
+            wilayah_data,
+            x="Kabupaten/Kota",
+            y="Persentase",
+            color="Persentase",
+            title=f"Perbandingan Stunting Tahun {int(tahun_peta)}",
+            text_auto=".2f"
         )
 
-        peta["latitude"] = peta[
-            "kabupaten_kota"
-        ].map(
-            lambda x: KOORDINAT.get(x, (np.nan, np.nan))[0]
+        st.plotly_chart(fig, use_container_width=True)
+
+        st.caption(
+            "Visualisasi ini membandingkan persentase antarwilayah. "
+            "Peta geografis memerlukan data koordinat atau batas wilayah."
         )
 
-        peta["longitude"] = peta[
-            "kabupaten_kota"
-        ].map(
-            lambda x: KOORDINAT.get(x, (np.nan, np.nan))[1]
-        )
 
-        peta = peta.dropna(
-            subset=["latitude", "longitude"]
-        )
-
-        if not peta.empty:
-
-            st.map(
-                peta,
-                latitude="latitude",
-                longitude="longitude"
-            )
-
-            st.dataframe(
-                peta[
-                    [
-                        "kabupaten_kota",
-                        "tahun",
-                        "persentase"
-                    ]
-                ],
-                use_container_width=True
-            )
-
-            st.caption(
-                "Titik menunjukkan perkiraan pusat wilayah, "
-                "bukan batas administrasi atau peta choropleth."
-            )
-
-        else:
-
-            st.warning(
-                "Koordinat wilayah belum tersedia."
-            )
-
-# =====================================
-# 9. ANALISIS K-MEANS
-# =====================================
+# ==========================================
+# 10. ANALISIS K-MEANS
+# ==========================================
 
 elif menu == "Hasil K-Means":
 
-    st.title("📈 Hasil Pengelompokan K-Means")
+    st.header("📈 Pengelompokan Wilayah dengan K-Means")
 
-    st.write(
-        "Pengelompokan wilayah berdasarkan persentase "
-        "stunting yang tersedia."
-    )
+    st.write("""
+    Metode K-Means digunakan untuk mengelompokkan
+    kabupaten/kota berdasarkan persentase stunting.
+    """)
 
-    if df.empty:
+    if data.empty:
 
-        st.info("Masukkan data terlebih dahulu.")
+        st.warning("Data belum tersedia.")
 
     else:
 
         tahun_kmeans = st.selectbox(
             "Pilih Tahun Analisis",
-            sorted(df["tahun"].astype(int).unique())
+            sorted(data["Tahun"].unique(), reverse=True)
         )
 
-        data = df[
-            df["tahun"] == tahun_kmeans
-        ].copy()
+        analisis = data[
+            data["Tahun"] == tahun_kmeans
+        ].groupby(
+            "Kabupaten/Kota", as_index=False
+        )["Persentase"].mean()
 
-        data = data.dropna(
-            subset=["persentase"]
-        )
-
-        data = data.drop_duplicates(
-            subset=["kabupaten_kota"],
-            keep="last"
-        )
-
-        if len(data) < 3:
+        if len(analisis) < 3:
 
             st.warning(
-                "Minimal diperlukan 3 wilayah untuk "
-                "membentuk 3 cluster."
+                "Diperlukan minimal 3 wilayah berbeda "
+                "untuk melakukan pengelompokan."
             )
 
         else:
 
-            X = data[["persentase"]].values
-
             scaler = StandardScaler()
 
-            X_scaled = scaler.fit_transform(X)
+            X = scaler.fit_transform(
+                analisis[["Persentase"]]
+            )
 
             model = KMeans(
                 n_clusters=3,
@@ -621,178 +452,99 @@ elif menu == "Hasil K-Means":
                 n_init=10
             )
 
-            data["cluster"] = model.fit_predict(
-                X_scaled
-            )
+            label = model.fit_predict(X)
 
-            rata_cluster = data.groupby(
-                "cluster"
-            )["persentase"].mean().sort_values()
+            analisis["Cluster"] = label
 
-            label = {
-                cluster: nama
-                for cluster, nama in zip(
-                    rata_cluster.index,
-                    [
-                        "Rendah",
-                        "Sedang",
-                        "Tinggi"
-                    ]
-                )
+            pusat = analisis.groupby(
+                "Cluster"
+            )["Persentase"].mean().sort_values()
+
+            nama_cluster = {
+                pusat.index[0]: "Rendah",
+                pusat.index[1]: "Sedang",
+                pusat.index[2]: "Tinggi"
             }
 
-            data["kategori"] = data[
-                "cluster"
-            ].map(label)
+            analisis["Kategori"] = (
+                analisis["Cluster"].map(nama_cluster)
+            )
 
             st.subheader("Hasil Pengelompokan")
 
             st.dataframe(
-                data[
-                    [
-                        "kabupaten_kota",
-                        "persentase",
-                        "kategori"
-                    ]
-                ].sort_values("persentase"),
+                analisis.sort_values("Cluster"),
+                use_container_width=True,
+                hide_index=True
+            )
+
+            fig = px.scatter(
+                analisis,
+                x="Kabupaten/Kota",
+                y="Persentase",
+                color="Kategori",
+                title="Hasil Pengelompokan K-Means",
+                hover_data=["Cluster"]
+            )
+
+            st.plotly_chart(
+                fig,
                 use_container_width=True
             )
 
-            st.subheader("Jumlah Wilayah")
+            st.subheader("Jumlah Wilayah Setiap Kategori")
 
-            st.bar_chart(
-                data["kategori"].value_counts()
-            )
+            jumlah = analisis["Kategori"].value_counts()
 
-            st.caption(
-                "Analisis awal ini menggunakan satu variabel, "
-                "yaitu persentase stunting. Hasil cluster "
-                "bukan kategori resmi WHO atau pemerintah."
-            )
+            st.bar_chart(jumlah)
 
-# =====================================
-# 10. KALKULATOR PERTUMBUHAN
-# =====================================
 
-elif menu == "Kalkulator Pertumbuhan":
-
-    st.title("🧮 Kalkulator Pertumbuhan Anak")
-
-    st.write(
-        "Masukkan data pengukuran anak untuk "
-        "memperoleh hasil perhitungan dasar."
-    )
-
-    jenis_kelamin = st.selectbox(
-        "Jenis Kelamin",
-        ["Laki-laki", "Perempuan"]
-    )
-
-    lahir = st.date_input(
-        "Tanggal Lahir",
-        value=date(2024, 1, 1),
-        max_value=date.today()
-    )
-
-    ukur = st.date_input(
-        "Tanggal Pengukuran",
-        value=date.today(),
-        min_value=lahir
-    )
-
-    berat = st.number_input(
-        "Berat Badan (kg)",
-        min_value=0.1,
-        value=10.0
-    )
-
-    tinggi = st.number_input(
-        "Tinggi/Panjang Badan (cm)",
-        min_value=1.0,
-        value=80.0
-    )
-
-    if st.button("Hitung"):
-
-        umur_hari = (ukur - lahir).days
-
-        umur_bulan = umur_hari / 30.4375
-
-        imt = berat / ((tinggi / 100) ** 2)
-
-        st.success("Perhitungan selesai.")
-
-        st.metric(
-            "Umur Anak",
-            f"{umur_bulan:.1f} bulan"
-        )
-
-        st.metric(
-            "Indeks Massa Tubuh",
-            f"{imt:.2f}"
-        )
-
-        st.warning(
-            "Hasil ini hanya perhitungan umur dan IMT. "
-            "Penilaian status pertumbuhan memerlukan "
-            "standar antropometri WHO dan perhitungan "
-            "z-score berdasarkan umur serta jenis kelamin. "
-            "Hasil ini bukan diagnosis medis."
-        )
-
-# =====================================
+# ==========================================
 # 11. INFORMASI STUNTING
-# =====================================
+# ==========================================
 
 elif menu == "Informasi Stunting":
 
-    st.title("📚 Informasi dan Edukasi Stunting")
+    st.header("📚 Informasi Stunting")
+
+    st.subheader("Apa Itu Stunting?")
 
     st.write("""
-    Stunting merupakan gangguan pertumbuhan dan
-    perkembangan anak akibat kekurangan gizi kronis
-    dan infeksi berulang.
+    Stunting merupakan kondisi gangguan pertumbuhan
+    dan perkembangan anak akibat kekurangan gizi
+    kronis dan infeksi berulang, terutama pada
+    periode 1.000 hari pertama kehidupan.
     """)
 
-    with st.expander("Penyebab Stunting"):
+    st.subheader("Penyebab Stunting")
 
-        st.write("""
-        - Kekurangan asupan gizi dalam jangka panjang.
-        - Kurangnya pengetahuan tentang gizi.
-        - Infeksi berulang pada anak.
-        - Sanitasi dan akses air bersih yang kurang baik.
-        """)
-
-    with st.expander("Pencegahan Stunting"):
-
-        st.write("""
-        - Memenuhi kebutuhan gizi ibu hamil.
-        - Memberikan ASI eksklusif selama 6 bulan.
-        - Memberikan MPASI bergizi seimbang.
-        - Memantau pertumbuhan anak secara rutin.
-        - Menjaga kebersihan lingkungan.
-        """)
-
-    with st.expander("Tindak Lanjut"):
-
-        st.write("""
-        Lakukan pemeriksaan pertumbuhan anak secara
-        berkala melalui posyandu atau fasilitas kesehatan.
-        Konsultasikan hasil pengukuran kepada tenaga
-        kesehatan jika ditemukan masalah pertumbuhan.
-        """)
-
-    st.subheader("Sumber Informasi")
-
-    st.write("""
-    - World Health Organization (WHO)
-    - Kementerian Kesehatan Republik Indonesia
-    - Badan Pusat Statistik (BPS)
+    st.markdown("""
+    - Kekurangan asupan gizi dalam jangka panjang.
+    - Kurangnya pengetahuan tentang gizi.
+    - Infeksi berulang pada anak.
+    - Sanitasi dan akses air bersih yang kurang baik.
     """)
 
-# =====================================
+    st.subheader("Pencegahan Stunting")
+
+    st.markdown("""
+    - Memenuhi kebutuhan gizi ibu hamil.
+    - Memberikan ASI eksklusif.
+    - Memberikan MPASI bergizi seimbang.
+    - Memantau pertumbuhan dan perkembangan anak.
+    - Menjaga kebersihan lingkungan dan sanitasi.
+    """)
+
+    st.info(
+        "Untuk pemeriksaan dan penanganan, "
+        "masyarakat dapat mengunjungi posyandu "
+        "atau fasilitas pelayanan kesehatan."
+    )
+
+
+# ==========================================
 # 12. FOOTER
-# =====================================
+# ==========================================
 
 st.sidebar.divider()
 
@@ -801,5 +553,5 @@ st.sidebar.caption(
 )
 
 st.sidebar.caption(
-    "Portal Informasi Stunting Provinsi Lampung"
+    "Portal Informasi Data Stunting Provinsi Lampung"
 )
