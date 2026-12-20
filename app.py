@@ -23,7 +23,7 @@ from sklearn.preprocessing import StandardScaler
 # =====================================
 # 1. KONFIGURASI
 # =====================================
-st.set_page_config(page_title="Stunting Lampung", page_icon="🌱", layout="wide")
+st.set_page_config(page_title="Sistem Informasi dan Pemetaan Kerawanan Stunting di Provinsi Lampung", page_icon="🌱", layout="wide")
 
 FILE_PENELITIAN = "data_stunting_lampung.csv"
 FILE_MANUAL = "data_stunting_manual.csv"
@@ -264,11 +264,11 @@ def tafsir_silhouette(s):
 
 
 
-# ---------- Forecast prevalensi stunting ----------
-def analisis_forecast(data):
+# ---------- Proyeksi prevalensi stunting ----------
+def analisis_proyeksi(data):
     """
     Evaluasi kronologis: data sebelum tahun terakhir untuk training,
-    tahun terakhir untuk testing, lalu model dilatih ulang untuk forecast
+    tahun terakhir untuk testing, lalu model dilatih ulang untuk proyeksi
     satu tahun setelah data terakhir.
     """
     pivot = data.pivot_table(
@@ -282,7 +282,7 @@ def analisis_forecast(data):
     tahun_latih = tahun[:-1]
     aktual_uji, prediksi_uji = [], []
     aktual_latih, prediksi_latih = [], []
-    hasil_forecast = []
+    hasil_proyeksi = []
 
     for wilayah, baris in pivot.iterrows():
         tersedia = baris.dropna()
@@ -304,20 +304,20 @@ def analisis_forecast(data):
             aktual_uji.append(y_uji)
             prediksi_uji.append(pred_uji)
 
-        # Latih ulang menggunakan seluruh tahun yang tersedia untuk forecast.
+        # Latih ulang menggunakan seluruh tahun yang tersedia untuk proyeksi.
         X_semua = np.array(tersedia.index, dtype=float).reshape(-1, 1)
         y_semua = tersedia.values.astype(float)
         model_akhir = LinearRegression().fit(X_semua, y_semua)
-        tahun_forecast = max(tahun) + 1
-        nilai_forecast = float(model_akhir.predict(np.array([[tahun_forecast]], dtype=float))[0])
-        hasil_forecast.append({
+        tahun_proyeksi = max(tahun) + 1
+        nilai_proyeksi = float(model_akhir.predict(np.array([[tahun_proyeksi]], dtype=float))[0])
+        hasil_proyeksi.append({
             "Kabupaten/Kota": wilayah,
-            "Tahun forecast": tahun_forecast,
-            "Forecast stunting (%)": float(np.clip(nilai_forecast, 0, 100)),
+            "Tahun proyeksi": tahun_proyeksi,
+            "Proyeksi Stunting (%)": float(np.clip(nilai_proyeksi, 0, 100)),
             "Data terakhir (%)": float(y_semua[-1]),
         })
 
-    if len(aktual_uji) < 2 or not hasil_forecast:
+    if len(aktual_uji) < 2 or not hasil_proyeksi:
         return None
 
     metrik = {
@@ -329,7 +329,7 @@ def analisis_forecast(data):
         "tahun_latih": tahun_latih,
         "tahun_uji": tahun_uji,
     }
-    return metrik, pd.DataFrame(hasil_forecast), pd.DataFrame({
+    return metrik, pd.DataFrame(hasil_proyeksi), pd.DataFrame({
         "Aktual": aktual_uji, "Prediksi": prediksi_uji
     })
 
@@ -493,13 +493,13 @@ def format_umur(bulan):
 # 3. SIDEBAR
 # =====================================
 st.sidebar.title("🌱 STUNTING LAMPUNG")
-st.sidebar.caption("Portal Informasi dan Pemantauan Stunting Provinsi Lampung")
+st.sidebar.caption("Sistem Informasi dan Pemetaan Kerawanan Stunting di Provinsi Lampung")
 
 menu = st.sidebar.radio(
     "MENU UTAMA",
     [
-        "Beranda", "Data Stunting", "Peta Wilayah", "Hasil K-Means",
-        "Kalkulator Pertumbuhan", "Informasi Stunting",
+        "Beranda", "Data Prevalensi Stunting", "Pemetaan Wilayah", "Analisis Pengelompokan Wilayah",
+        "Kalkulator Status Gizi Anak", "Pusat Informasi Stunting",
     ],
 )
 
@@ -510,9 +510,9 @@ df = muat_data(mtime(FILE_PENELITIAN), mtime(FILE_MANUAL))
 # =====================================
 if menu == "Beranda":
     st.markdown(
-        """<div class="hero"><h1>🌱 STUNTING LAMPUNG</h1>
-        <p>Portal informasi dan pemantauan stunting di kabupaten/kota Provinsi Lampung:
-        data, peta sebaran, pengelompokan wilayah rawan dengan K-Means, dan edukasi.</p></div>""",
+        """<div class="hero"><h1>🌱 Sistem Informasi dan Pemetaan Kerawanan Stunting di Provinsi Lampung</h1>
+        <p>Platform informasi untuk melihat data prevalensi, peta sebaran, pengelompokan wilayah, dan proyeksi prevalensi stunting di Provinsi Lampung:
+        data, peta sebaran, analisis pengelompokan wilayah, proyeksi prevalensi, dan edukasi masyarakat.</p></div>""",
         unsafe_allow_html=True,
     )
 
@@ -586,8 +586,8 @@ if menu == "Beranda":
 # =====================================
 # 5. DATA STUNTING (PUBLIK)
 # =====================================
-elif menu == "Data Stunting":
-    st.title("📊 Data Stunting")
+elif menu == "Data Prevalensi Stunting":
+    st.title("📊 Data Prevalensi Stunting")
 
     if df.empty:
         st.info("Belum tersedia data.")
@@ -669,8 +669,8 @@ elif menu == "Data Stunting":
 # =====================================
 # 6. PETA WILAYAH
 # =====================================
-elif menu == "Peta Wilayah":
-    st.title("🗺️ Peta Sebaran Stunting Lampung")
+elif menu == "Pemetaan Wilayah":
+    st.title("🗺️ Pemetaan Sebaran Stunting Provinsi Lampung")
 
     if df.empty:
         st.info("Belum ada data wilayah.")
@@ -785,8 +785,8 @@ elif menu == "Peta Wilayah":
 # =====================================
 # 7. K-MEANS
 # =====================================
-elif menu == "Hasil K-Means":
-    st.title("📈 Hasil Pengelompokan Wilayah Rawan Stunting (K-Means)")
+elif menu == "Analisis Pengelompokan Wilayah":
+    st.title("📈 Analisis Pengelompokan Wilayah Berdasarkan Prevalensi Stunting")
     st.write(
         "Pengelompokan 15 kabupaten/kota berdasarkan prevalensi stunting beberapa tahun. "
         "Tahapan mengikuti metode penelitian: standardisasi z-score, penentuan k dengan Elbow Method dan "
@@ -818,9 +818,9 @@ elif menu == "Hasil K-Means":
                 warna_map = dict(zip(nama, PALET[k]))
                 skala_warna = alt.Scale(domain=nama, range=PALET[k])
 
-                tab_k, tab_hasil, tab_eval, tab_forecast = st.tabs(
+                tab_k, tab_hasil, tab_eval, tab_proyeksi = st.tabs(
                     ["1️⃣ Penentuan k", "2️⃣ Hasil dan profil klaster",
-                     "3️⃣ Evaluasi klaster", "4️⃣ Forecast Stunting"]
+                     "3️⃣ Evaluasi klaster", "4️⃣ Proyeksi Prevalensi Stunting"]
                 )
 
                 # ---- Penentuan k ----
@@ -950,22 +950,22 @@ elif menu == "Hasil K-Means":
                     )
 
 
-                # ---- Forecast: analisis prediksi terpisah dari K-Means ----
-                with tab_forecast:
-                    st.subheader("Forecast prevalensi stunting")
+                # ---- Proyeksi: analisis prediksi terpisah dari K-Means ----
+                with tab_proyeksi:
+                    st.subheader("Proyeksi Prevalensi Stunting")
                     st.write(
                         "Bagian ini menggunakan regresi linear berdasarkan urutan tahun. "
-                        "Forecast merupakan analisis prediksi dan terpisah dari proses clustering K-Means."
+                        "Proyeksi merupakan analisis perkiraan tren dan terpisah dari proses pengelompokan wilayah."
                     )
-                    hasil_prediksi = analisis_forecast(df)
+                    hasil_prediksi = analisis_proyeksi(df)
                     if hasil_prediksi is None:
                         st.warning(
-                            "Forecast belum dapat dihitung. Diperlukan minimal empat tahun data "
+                            "Proyeksi belum dapat dihitung. Diperlukan minimal empat tahun data "
                             "dan sedikitnya dua wilayah yang memiliki minimal tiga tahun data training "
                             "serta data pada tahun testing."
                         )
                     else:
-                        met, tabel_forecast, _ = hasil_prediksi
+                        met, tabel_proyeksi, _ = hasil_prediksi
                         st.markdown("**1. Error data training**")
                         a1, a2 = st.columns(2)
                         a1.metric("MAE Training", f"{met['train_mae']:.3f} poin persentase")
@@ -990,37 +990,37 @@ elif menu == "Hasil K-Means":
                             "Nilai dapat negatif jika prediksi lebih buruk daripada menggunakan rata-rata aktual."
                         )
 
-                        st.markdown("**4. Hasil forecast**")
-                        tahun_target = int(tabel_forecast["Tahun forecast"].iloc[0])
+                        st.markdown("**4. Hasil proyeksi**")
+                        tahun_target = int(tabel_proyeksi["Tahun proyeksi"].iloc[0])
                         st.write(f"Perkiraan prevalensi untuk tahun **{tahun_target}**:")
                         st.dataframe(
-                            tabel_forecast.sort_values("Forecast stunting (%)", ascending=False)
-                            .round({"Forecast stunting (%)": 2, "Data terakhir (%)": 2}),
+                            tabel_proyeksi.sort_values("Proyeksi Stunting (%)", ascending=False)
+                            .round({"Proyeksi Stunting (%)": 2, "Data terakhir (%)": 2}),
                             use_container_width=True, hide_index=True
                         )
-                        chart_forecast = alt.Chart(tabel_forecast).mark_bar().encode(
-                            x=alt.X("Forecast stunting (%):Q", title="Forecast stunting (%)"),
+                        chart_proyeksi = alt.Chart(tabel_proyeksi).mark_bar().encode(
+                            x=alt.X("Proyeksi Stunting (%):Q", title="Proyeksi Prevalensi Stunting (%)"),
                             y=alt.Y("Kabupaten/Kota:N", sort="-x", title=None),
-                            tooltip=["Kabupaten/Kota", "Forecast stunting (%)", "Data terakhir (%)"]
+                            tooltip=["Kabupaten/Kota", "Proyeksi Stunting (%)", "Data terakhir (%)"]
                         ).properties(height=430)
-                        st.altair_chart(chart_forecast, use_container_width=True)
+                        st.altair_chart(chart_proyeksi, use_container_width=True)
                         st.download_button(
-                            "⬇️ Unduh hasil forecast (CSV)",
-                            tabel_forecast.to_csv(index=False).encode("utf-8"),
-                            f"forecast_stunting_{tahun_target}.csv", "text/csv"
+                            "⬇️ Unduh Hasil Proyeksi (CSV)",
+                            tabel_proyeksi.to_csv(index=False).encode("utf-8"),
+                            f"proyeksi_stunting_{tahun_target}.csv", "text/csv"
                         )
                         st.warning(
                             "Catatan: jumlah data tahunan masih terbatas. Tahun 2023 berasal dari SKI, "
                             "sedangkan tahun lainnya berasal dari SSGI. Karena perbedaan survei dan "
-                            "keterbatasan jumlah tahun, hasil forecast bersifat estimasi awal, bukan "
+                            "keterbatasan jumlah tahun, hasil proyeksi bersifat estimasi awal, bukan "
                             "angka resmi atau kepastian kondisi tahun berikutnya."
                         )
 
 # =====================================
 # 8. KALKULATOR PERTUMBUHAN
 # =====================================
-elif menu == "Kalkulator Pertumbuhan":
-    st.title("🧮 Kalkulator Status Tinggi Badan (Stunting)")
+elif menu == "Kalkulator Status Gizi Anak":
+    st.title("🧮 Kalkulator Status Gizi Anak (TB/U)")
     st.write(
         "Masukkan data anak untuk mengetahui apakah tinggi badannya tergolong **stunting (pendek)** "
         "atau normal, berdasarkan standar WHO (z-score tinggi/panjang badan menurut umur, TB/U). "
@@ -1119,8 +1119,8 @@ elif menu == "Kalkulator Pertumbuhan":
 # =====================================
 # 9. INFORMASI
 # =====================================
-elif menu == "Informasi Stunting":
-    st.title("📚 Informasi dan Edukasi Stunting")
+elif menu == "Pusat Informasi Stunting":
+    st.title("📚 Pusat Informasi dan Edukasi Stunting")
 
     st.write(
         "**Stunting** adalah kondisi gagal tumbuh pada anak akibat kekurangan gizi kronis dan infeksi berulang, "
@@ -1268,5 +1268,4 @@ elif menu == "Informasi Stunting":
 # 10. FOOTER
 # =====================================
 st.sidebar.divider()
-st.sidebar.caption("Portal Informasi Stunting Provinsi Lampung")
-
+st.sidebar.caption("Sistem Informasi dan Pemetaan Kerawanan Stunting di Provinsi Lampung")
