@@ -853,9 +853,9 @@ elif menu == "Pemetaan Wilayah":
 elif menu == "Analisis Pengelompokan Wilayah":
     st.title("📈 Analisis Pengelompokan Wilayah Berdasarkan Prevalensi Stunting")
     st.write(
-        "Pengelompokan 15 kabupaten/kota berdasarkan prevalensi stunting beberapa tahun. "
+        "Analisis 15 kabupaten/kota berdasarkan data prevalensi stunting beberapa tahun. "
         "Tahapan mengikuti metode penelitian: standardisasi z-score, penentuan k dengan Elbow Method dan "
-        "Silhouette Coefficient, K-Means dengan 50 kali inisialisasi, lalu evaluasi dengan tiga indeks validasi."
+        "Silhouette Coefficient, metode pengelompokan berbasis kemiripan data dengan 50 kali inisialisasi, lalu evaluasi menggunakan tiga indeks validasi."
     )
 
     if df.empty:
@@ -863,8 +863,8 @@ elif menu == "Analisis Pengelompokan Wilayah":
     else:
         semua_tahun = sorted(df["tahun"].unique().tolist())
         c1, c2 = st.columns([3, 1])
-        tahun_dipakai = c1.multiselect("Tahun yang dipakai sebagai fitur", semua_tahun, default=semua_tahun)
-        k = c2.select_slider("Jumlah klaster (k)", options=list(range(K_MIN, K_MAX + 1)), value=K_DEFAULT)
+        tahun_dipakai = c1.multiselect("Tahun data yang dianalisis", semua_tahun, default=semua_tahun)
+        k = c2.select_slider("Jumlah kelompok wilayah", options=list(range(K_MIN, K_MAX + 1)), value=K_DEFAULT)
 
         if len(tahun_dipakai) < 2:
             st.warning("Pilih minimal dua tahun sebagai fitur.")
@@ -884,8 +884,8 @@ elif menu == "Analisis Pengelompokan Wilayah":
                 skala_warna = alt.Scale(domain=nama, range=PALET[k])
 
                 tab_k, tab_hasil, tab_eval, tab_proyeksi = st.tabs(
-                    ["1️⃣ Penentuan k", "2️⃣ Hasil dan profil klaster",
-                     "3️⃣ Evaluasi klaster", "4️⃣ Proyeksi Prevalensi Stunting"]
+                    ["1️⃣ Penentuan Jumlah Kelompok", "2️⃣ Hasil Analisis Wilayah",
+                     "3️⃣ Evaluasi Hasil Analisis", "4️⃣ Proyeksi Prevalensi Stunting"]
                 )
 
                 # ---- Penentuan k ----
@@ -893,12 +893,12 @@ elif menu == "Analisis Pengelompokan Wilayah":
                     st.subheader("Elbow Method dan Silhouette Coefficient")
                     k_terbaik = int(tabel_k.loc[tabel_k["silhouette"].idxmax(), "k"])
                     st.write(
-                        f"Rekomendasi jumlah klaster berdasarkan nilai Silhouette tertinggi adalah "
+                        f"Jumlah kelompok yang paling disarankan berdasarkan nilai Silhouette tertinggi adalah "
                         f"**k = {k_terbaik}** ({tabel_k['silhouette'].max():.3f}). "
-                        f"Saat ini model menggunakan **k = {k}**."
+                        f"Pada tampilan ini digunakan **k = {k}**."
                     )
                     st.caption(
-                        "Penentuan k dilakukan dengan membandingkan penurunan Inertia pada Elbow "
+                        "Penentuan jumlah kelompok dilakukan dengan membandingkan penurunan nilai Inertia pada Elbow "
                         "dan nilai Silhouette. Silhouette tertinggi menjadi rekomendasi numerik; "
                         "bentuk kurva Elbow digunakan sebagai pemeriksaan pendukung."
                     )
@@ -908,7 +908,7 @@ elif menu == "Analisis Pengelompokan Wilayah":
                             alt.Chart(tabel_k)
                             .mark_line(point=True, color="#1f77b4")
                             .encode(
-                                x=alt.X("k:O", title="Jumlah klaster (k)"),
+                                x=alt.X("k:O", title="Jumlah kelompok wilayah"),
                                 y=alt.Y("inertia:Q", title="Inertia (WCSS)", scale=alt.Scale(zero=False)),
                                 tooltip=["k", alt.Tooltip("inertia:Q", format=".2f")],
                             )
@@ -920,7 +920,7 @@ elif menu == "Analisis Pengelompokan Wilayah":
                             alt.Chart(tabel_k)
                             .mark_line(point=True, color="#2ca02c")
                             .encode(
-                                x=alt.X("k:O", title="Jumlah klaster (k)"),
+                                x=alt.X("k:O", title="Jumlah kelompok wilayah"),
                                 y=alt.Y("silhouette:Q", title="Skor", scale=alt.Scale(zero=False)),
                                 tooltip=["k", alt.Tooltip("silhouette:Q", format=".3f")],
                             )
@@ -935,20 +935,20 @@ elif menu == "Analisis Pengelompokan Wilayah":
                 # ---- Hasil ----
                 with tab_hasil:
                     m1, m2, m3 = st.columns(3)
-                    m1.metric("Jumlah wilayah dianalisis", len(hasil))
-                    m2.metric("Jumlah klaster", k)
+                    m1.metric("Wilayah yang dianalisis", len(hasil))
+                    m2.metric("Jumlah kelompok wilayah", k)
                     m3.metric("Tahun sebagai fitur", ", ".join(str(t) for t in tahun_dipakai))
 
                     kiri, kanan = st.columns([3, 2])
                     with kiri:
-                        st.subheader("Sebaran Klaster (PCA)")
+                        st.subheader("Pola Kemiripan Wilayah")
                         titik = (
                             alt.Chart(hasil)
                             .mark_circle(size=140)
                             .encode(
                                 x=alt.X("PC1:Q", title=f"PC1 ({var[0]:.1f}%)"),
                                 y=alt.Y("PC2:Q", title=f"PC2 ({var[1]:.1f}%)"),
-                                color=alt.Color("kategori:N", scale=skala_warna, title="Tingkat kerawanan"),
+                                color=alt.Color("kategori:N", scale=skala_warna, title="Kategori Kerawanan"),
                                 tooltip=["kabupaten_kota", "kategori"],
                             )
                         )
@@ -959,37 +959,37 @@ elif menu == "Analisis Pengelompokan Wilayah":
                         )
                         st.altair_chart((titik + teks).properties(height=420), use_container_width=True)
                     with kanan:
-                        st.subheader("Profil Klaster")
+                        st.subheader("Ringkasan Kelompok Wilayah")
                         profil = hasil.groupby("kategori")[list(tahun_dipakai)].mean().round(1)
                         profil.insert(0, "Jumlah wilayah", hasil.groupby("kategori").size())
                         profil = profil.reindex(nama)
                         profil.columns = [str(c) for c in profil.columns]
                         st.dataframe(profil, use_container_width=True)
-                        st.caption("Nilai tahun = rata-rata prevalensi stunting (%) anggota klaster.")
+                        st.caption("Nilai tahun = rata-rata prevalensi stunting (%) anggota kelompok wilayah.")
 
-                    st.subheader("Daftar Wilayah per Klaster")
+                    st.subheader("Ringkasan Wilayah Berdasarkan Tingkat Kerawanan")
                     ringkas = []
                     for n in reversed(nama):
                         anggota = hasil.loc[hasil["kategori"] == n, "kabupaten_kota"].tolist()
-                        ringkas.append({"Tingkat kerawanan": n, "Jumlah": len(anggota), "Wilayah": ", ".join(anggota)})
+                        ringkas.append({"Kategori Kerawanan": n, "Jumlah Wilayah": len(anggota), "Daftar Kabupaten/Kota": ", ".join(anggota)})
                     st.dataframe(pd.DataFrame(ringkas), hide_index=True, use_container_width=True)
 
                     detail = hasil[["kabupaten_kota"] + list(tahun_dipakai) + ["kategori"]].copy()
-                    detail.columns = ["Kabupaten/Kota"] + [str(t) for t in tahun_dipakai] + ["Tingkat Kerawanan"]
-                    st.dataframe(detail.sort_values("Tingkat Kerawanan"), hide_index=True, use_container_width=True)
+                    detail.columns = ["Kabupaten/Kota"] + [str(t) for t in tahun_dipakai] + ["Kategori Kerawanan"]
+                    st.dataframe(detail.sort_values("Kategori Kerawanan"), hide_index=True, use_container_width=True)
                     st.download_button(
-                        "⬇️ Unduh hasil pengelompokan (CSV)",
+                        "⬇️ Unduh Ringkasan Hasil Analisis (CSV)",
                         detail.to_csv(index=False).encode("utf-8"),
-                        "hasil_kmeans_stunting_lampung.csv", "text/csv",
+                        "ringkasan_analisis_wilayah_lampung.csv", "text/csv",
                     )
                     st.caption(
-                        "Label tingkat kerawanan diberikan dari skor komposit (rata-rata z-score semua tahun) tiap klaster, "
+                        "Tingkat kerawanan ditentukan berdasarkan skor gabungan dari data beberapa tahun pada setiap kelompok wilayah, "
                         "jadi bersifat relatif terhadap data yang dipakai."
                     )
 
                 # ---- Evaluasi ----
                 with tab_eval:
-                    st.subheader("Indeks Validasi Klaster")
+                    st.subheader("Indikator Kualitas Pengelompokan")
                     e1, e2, e3 = st.columns(3)
                     e1.metric("Silhouette Coefficient", f"{indeks['silhouette']:.3f}",
                               help="Mendekati 1 lebih baik.")
@@ -1009,7 +1009,7 @@ elif menu == "Analisis Pengelompokan Wilayah":
                         hide_index=True, use_container_width=True,
                     )
                     st.caption(
-                        "Parameter: standardisasi z-score, jarak Euclidean, "
+                        "Pengolahan menggunakan standardisasi data dan pengukuran jarak Euclidean, "
                         f"{N_INIT} kali inisialisasi acak, random_state = {SEED}. "
                         "Data 2023 berasal dari SKI sedangkan tahun lain dari SSGI, sehingga hasil perlu ditafsirkan hati-hati."
                     )
