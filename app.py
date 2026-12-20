@@ -1020,30 +1020,39 @@ elif menu == "Analisis Pengelompokan Wilayah":
 # 8. KALKULATOR PERTUMBUHAN
 # =====================================
 elif menu == "Kalkulator Status Gizi Anak":
-    st.title("🧮 Kalkulator Status Gizi Anak (TB/U)")
+    st.title("🧮 Kalkulator Status Gizi dan Pertumbuhan Anak")
     st.write(
-        "Masukkan data anak untuk mengetahui apakah tinggi badannya tergolong **stunting (pendek)** "
-        "atau normal, berdasarkan standar WHO (z-score tinggi/panjang badan menurut umur, TB/U). "
-        "Fitur ini melengkapi edukasi dan skrining mandiri bagi masyarakat."
+        "Masukkan data anak untuk melihat hasil pengukuran tinggi/panjang badan, berat badan, "
+        "IMT, dan lingkar kepala. Status stunting dinilai berdasarkan tinggi/panjang badan "
+        "menurut umur dan jenis kelamin (TB/U atau PB/U)."
     )
     st.info(
-        "Stunting ditentukan dari **tinggi badan dibandingkan umur dan jenis kelamin**, bukan dari berat badan. "
-        "Karena itu tanggal lahir wajib diisi. Berat badan hanya dipakai untuk menghitung IMT."
+        "Penting: stunting ditentukan dari indikator TB/U atau PB/U, bukan dari berat badan "
+        "atau lingkar kepala. Berat badan, IMT, dan lingkar kepala ditampilkan sebagai informasi "
+        "pertumbuhan tambahan. Hasil kalkulator merupakan skrining awal, bukan diagnosis medis."
     )
 
     with st.form("form_kalkulator"):
         a, b = st.columns(2)
         sex = a.selectbox("Jenis Kelamin", ["Laki-laki", "Perempuan"])
         posisi = b.selectbox(
-            "Cara pengukuran",
+            "Cara pengukuran tinggi/panjang badan",
             ["Sesuai standar (berbaring < 2 tahun, berdiri ≥ 2 tahun)", "Berbaring", "Berdiri"],
         )
         c, d = st.columns(2)
-        lahir = c.date_input("Tanggal Lahir", value=date(2016, 1, 1), min_value=date(2005, 1, 1), max_value=date.today())
+        lahir = c.date_input(
+            "Tanggal Lahir",
+            value=date(2016, 1, 1),
+            min_value=date.today().replace(year=date.today().year - 19),
+            max_value=date.today(),
+        )
         ukur = d.date_input("Tanggal Pengukuran", value=date.today(), max_value=date.today())
         e, f = st.columns(2)
         berat = e.number_input("Berat Badan (kg)", min_value=2.0, max_value=120.0, value=24.0, step=0.1)
         tinggi = f.number_input("Tinggi/Panjang Badan (cm)", min_value=30.0, max_value=200.0, value=140.0, step=0.1)
+        lingkar_kepala = st.number_input(
+            "Lingkar Kepala (cm)", min_value=20.0, max_value=70.0, value=50.0, step=0.1
+        )
         hitung = st.form_submit_button("Hitung Status", use_container_width=True)
 
     if hitung:
@@ -1054,10 +1063,9 @@ elif menu == "Kalkulator Status Gizi Anak":
             imt = berat / ((tinggi / 100) ** 2)
 
             if umur_bulan > UMUR_MAKS_BULAN:
-                st.warning("Standar WHO yang dipakai hanya mencakup anak sampai 19 tahun.")
+                st.warning("Standar TB/U yang digunakan hanya mencakup anak sampai usia 19 tahun.")
             else:
-                # Koreksi posisi ukur: WHO menambah 0,7 cm bila anak < 2 tahun diukur berdiri,
-                # dan mengurangi 0,7 cm bila anak ≥ 2 tahun diukur berbaring.
+                # Koreksi posisi ukur sesuai standar pengukuran panjang/tinggi badan.
                 tinggi_hitung, catatan = tinggi, ""
                 if posisi == "Berdiri" and umur_bulan < 24:
                     tinggi_hitung, catatan = tinggi + 0.7, "Tinggi dikoreksi +0,7 cm (anak < 2 tahun diukur berdiri)."
@@ -1067,27 +1075,43 @@ elif menu == "Kalkulator Status Gizi Anak":
                 z, batas = hitung_zscore(sex, umur_bulan, tinggi_hitung)
                 label, tipe = status_tbu(z, umur_bulan)
 
-                getattr(st, tipe)(f"### {label}")
+                st.markdown("### Hasil Pengukuran Pertumbuhan")
+                k1, k2, k3, k4 = st.columns(4)
+                k1.metric("Umur Anak", format_umur(umur_bulan))
+                k2.metric("Tinggi/Panjang Badan", f"{tinggi:.1f} cm")
+                k3.metric("Berat Badan", f"{berat:.1f} kg")
+                k4.metric("Lingkar Kepala", f"{lingkar_kepala:.1f} cm")
 
-                m1, m2, m3, m4 = st.columns(4)
-                m1.metric("Umur", format_umur(umur_bulan))
-                m2.metric("Z-score TB/U", f"{z:.2f}")
-                m3.metric("Median WHO", f"{batas[3]:.1f} cm")
-                m4.metric("Batas normal (-2 SD)", f"{batas[1]:.1f} cm")
+                st.markdown("### Kesimpulan Status Stunting")
+                getattr(st, tipe)(f"**{label}**")
+                st.write(
+                    f"Berdasarkan indikator TB/U, z-score anak adalah **{z:.2f} SD**. "
+                    f"Batas -2 SD untuk anak {sex.lower()} pada umur tersebut adalah "
+                    f"**{batas[1]:.1f} cm**."
+                )
+
+                st.markdown("### Informasi Indikator Pertumbuhan")
+                i1, i2, i3 = st.columns(3)
+                i1.metric("Z-score TB/U", f"{z:.2f} SD")
+                i2.metric("Indeks Massa Tubuh (IMT)", f"{imt:.1f} kg/m²")
+                i3.metric("Median Tinggi WHO", f"{batas[3]:.1f} cm")
 
                 if catatan:
                     st.caption(catatan)
 
-                selisih = tinggi_hitung - batas[1]
                 if z < -2:
-                    st.write(
-                        f"Tinggi anak **{tinggi:.1f} cm** berada **{abs(selisih):.1f} cm di bawah** batas normal "
-                        f"untuk anak {sex.lower()} seumurnya ({batas[1]:.1f} cm)."
+                    st.warning(
+                        "Hasil skrining menunjukkan indikasi pendek/stunting berdasarkan TB/U. "
+                        "Disarankan melakukan pengukuran ulang dan pemeriksaan di posyandu atau puskesmas."
+                    )
+                elif z <= 3:
+                    st.success(
+                        "Tidak terindikasi stunting berdasarkan indikator TB/U dari data yang dimasukkan."
                     )
                 else:
-                    st.write(
-                        f"Tinggi anak **{tinggi:.1f} cm** berada **{selisih:.1f} cm di atas** batas stunting "
-                        f"untuk anak {sex.lower()} seumurnya ({batas[1]:.1f} cm)."
+                    st.info(
+                        "Tinggi badan berada di atas +3 SD menurut umur. Sebaiknya lakukan pemeriksaan "
+                        "lebih lanjut untuk memastikan hasil pengukuran."
                     )
 
                 if abs(z) > 5:
@@ -1102,18 +1126,24 @@ elif menu == "Kalkulator Status Gizi Anak":
                         hide_index=True, use_container_width=True,
                     )
 
-                st.metric("Indeks Massa Tubuh (IMT)", f"{imt:.1f} kg/m²")
-                st.caption(
-                    "IMT di sini hanya informasi tambahan. Penilaian status gizi (gizi kurang/lebih) memerlukan "
-                    "perbandingan IMT atau berat dengan standar menurut umur, dan tidak termasuk dalam kalkulator ini."
-                )
+                with st.expander("Keterangan berat badan, IMT, dan lingkar kepala"):
+                    st.write(f"- Berat badan yang dimasukkan: **{berat:.1f} kg**.")
+                    st.write(f"- IMT hasil perhitungan: **{imt:.1f} kg/m²**.")
+                    st.write(f"- Lingkar kepala yang dimasukkan: **{lingkar_kepala:.1f} cm**.")
+                    st.caption(
+                        "Nilai berat badan, IMT, dan lingkar kepala ditampilkan sebagai data pendukung. "
+                        "Kalkulator ini belum menghitung z-score BB/U, IMT/U, BB/TB, atau LK/U, sehingga "
+                        "tidak memberikan label normal/tidak normal untuk indikator tersebut. "
+                        "Penilaiannya perlu dibandingkan dengan standar antropometri menurut umur dan jenis kelamin."
+                    )
 
             st.caption(
-                "Perhitungan memakai tabel WHO Child Growth Standards 2006 (0–60 bulan) dan WHO Growth Reference 2007 "
-                "(5–19 tahun) dengan interpolasi linear antar-umur, dan kategori mengikuti Permenkes No. 2 Tahun 2020. "
-                "Istilah 'stunting' secara resmi dipakai untuk balita (< 5 tahun); untuk anak lebih besar hasilnya disebut "
-                "'pendek'. Ini alat skrining, bukan diagnosis. Penyebab tinggi badan rendah perlu dinilai oleh tenaga "
-                "kesehatan, dan pengukuran sebaiknya diulang di posyandu atau puskesmas."
+                "Perhitungan TB/U memakai tabel WHO Child Growth Standards 2006 (0–60 bulan) dan "
+                "WHO Growth Reference 2007 (5–19 tahun) dengan interpolasi linear antar-umur. "
+                "Kategori mengikuti Permenkes No. 2 Tahun 2020. Istilah stunting secara resmi "
+                "digunakan untuk balita; pada usia lebih besar hasil TB/U disebut pendek. "
+                "Hasil kalkulator ini merupakan skrining awal, bukan diagnosis. Konsultasikan "
+                "hasil pengukuran dengan tenaga kesehatan."
             )
 
 # =====================================
@@ -1269,3 +1299,4 @@ elif menu == "Pusat Informasi Stunting":
 # =====================================
 st.sidebar.divider()
 st.sidebar.caption("Sistem Informasi dan Pemetaan Kerawanan Stunting di Provinsi Lampung")
+
