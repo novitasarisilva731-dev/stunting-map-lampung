@@ -1,6 +1,8 @@
 import os
 import re
 from datetime import date
+from urllib.request import urlopen
+import json
 
 import altair as alt
 import numpy as np
@@ -490,6 +492,60 @@ def format_umur(bulan):
 
 
 # =====================================
+# DATA BATAS ADMINISTRASI UNTUK PETA BLOK
+# =====================================
+GEOJSON_LAMPUNG_URL = "https://raw.githubusercontent.com/AlfianAliM/Indonesia-GeoJSON/master/kab_kota.geojson"
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def muat_batas_lampung():
+    """Mengambil batas kabupaten/kota Indonesia dan menyaring 15 wilayah Lampung."""
+    try:
+        with urlopen(GEOJSON_LAMPUNG_URL, timeout=45) as response:
+            geojson = json.loads(response.read().decode("utf-8"))
+        fitur_lampung = []
+        for fitur in geojson.get("features", []):
+            props = fitur.get("properties", {})
+            nama_asli = str(props.get("name", props.get("NAME_2", props.get("kabupaten", ""))))
+            nama = re.sub(r"^(Kabupaten|Kota)\s+", "", nama_asli, flags=re.IGNORECASE).strip()
+            # Cocokkan nama batas administrasi dengan nama pada dataset penelitian.
+            nama_norm = re.sub(r"\s+", " ", nama).casefold()
+            if nama_norm in {x.casefold() for x in WILAYAH}:
+                fitur_baru = dict(fitur)
+                fitur_baru["properties"] = dict(props)
+                fitur_baru["properties"]["kabupaten_kota"] = nama
+                fitur_lampung.append(fitur_baru)
+        return {"type": "FeatureCollection", "features": fitur_lampung}
+    except Exception as e:
+        return {"type": "FeatureCollection", "features": [], "error": str(e)}
+
+
+def siapkan_peta_blok(geojson, data_warna, warna_map, kolom_kategori, teks_tambahan):
+    """Gabungkan hasil analisis ke bentuk poligon kabupaten/kota."""
+    lookup = {}
+    for _, baris in data_warna.iterrows():
+        kunci = str(baris["kabupaten_kota"]).strip().casefold()
+        lookup[kunci] = baris
+
+    fitur_hasil = []
+    for fitur in geojson.get("features", []):
+        props = dict(fitur.get("properties", {}))
+        nama = props.get("kabupaten_kota", "")
+        baris = lookup.get(str(nama).strip().casefold())
+        if baris is None:
+            continue
+        kategori = str(baris[kolom_kategori])
+        hex_warna = warna_map.get(kategori, "#BDBDBD")
+        props["kabupaten_kota"] = nama
+        props["kategori_peta"] = kategori
+        props["nilai_peta"] = str(teks_tambahan(baris))
+        props["fill_color"] = hex_ke_rgba(hex_warna, 185)
+        fitur_hasil.append({"type": "Feature", "geometry": fitur["geometry"], "properties": props})
+
+    return {"type": "FeatureCollection", "features": fitur_hasil}
+
+
+# =====================================
 # 3. SIDEBAR
 # =====================================
 st.sidebar.title("🌱 STUNTING LAMPUNG")
@@ -671,116 +727,125 @@ elif menu == "Data Prevalensi Stunting":
 # =====================================
 elif menu == "Pemetaan Wilayah":
     st.title("🗺️ Pemetaan Sebaran Stunting Provinsi Lampung")
+    st.write("Setiap kabupaten/kota ditampilkan sebagai area berwarna sesuai hasil pengelompokan atau kategori prevalensi.")
 
     if df.empty:
         st.info("Belum ada data wilayah.")
     else:
         mode = st.radio(
-            "Warna titik berdasarkan",
+            "Warna wilayah berdasarkan",
             ["Klaster K-Means (wilayah rawan)", "Ambang WHO (per tahun)"],
             horizontal=True,
         )
+        batas_lampung = muat_batas_lampung()
+        if not batas_lampung.get("features"):
+            st.error("Batas wilayah belum berhasil dimuat. Periksa koneksi internet, lalu muat ulang halaman.")
+            st.caption("Sumber batas administrasi: Indonesia-GeoJSON (data visualisasi; bukan acuan hukum batas wilayah).")
+        else:
+            if len(batas_lampung["features"]) != 15:
+                st.warning(f"Batas wilayah yang berhasil dimuat: {len(batas_lampung['features'])} dari 15 kabupaten/kota Lampung. Periksa kembali kecocokan nama wilayah.")
 
-        koord_ok = lambda nama, i: KOORDINAT.get(nama, (np.nan, np.nan))[i]
+            if mode.startswith("Klaster"):
+                semua_tahun = sorted(df["tahun"].unique().tolist())
+                c1, c2 = st.columns([3, 1])
+                tahun_dipakai = c1.multiselect("Tahun yang dipakai", semua_tahun, default=semua_tahun)
+                k_peta = c2.select_slider("Jumlah klaster (k)", options=list(range(K_MIN, K_MAX + 1)), value=K_DEFAULT)
 
-        if mode.startswith("Klaster"):
-            semua_tahun = sorted(df["tahun"].unique().tolist())
-            c1, c2 = st.columns([3, 1])
-            tahun_dipakai = c1.multiselect("Tahun yang dipakai", semua_tahun, default=semua_tahun)
-            k_peta = c2.select_slider("Jumlah klaster (k)", options=list(range(K_MIN, K_MAX + 1)), value=K_DEFAULT)
-
-            if len(tahun_dipakai) < 2:
-                st.warning("Pilih minimal dua tahun agar pengelompokan bermakna.")
-            else:
-                matriks, dibuang = siapkan_matriks(df, tahun_dipakai)
-                if len(matriks) <= k_peta:
-                    st.warning("Data lengkap belum cukup untuk membentuk klaster sebanyak itu.")
+                if len(tahun_dipakai) < 2:
+                    st.warning("Pilih minimal dua tahun agar pengelompokan bermakna.")
                 else:
-                    hasil, indeks, var, _ = jalankan_kmeans(matriks, k_peta)
-                    nama = nama_klaster(k_peta)
-                    warna_map = dict(zip(nama, PALET[k_peta]))
-
-                    peta = hasil.copy()
-                    peta["latitude"] = peta["kabupaten_kota"].map(lambda x: koord_ok(x, 0))
-                    peta["longitude"] = peta["kabupaten_kota"].map(lambda x: koord_ok(x, 1))
-                    peta = peta.dropna(subset=["latitude", "longitude"])
-                    peta["warna"] = peta["kategori"].map(lambda c: hex_ke_rgba(warna_map[c]))
-                    peta["radius"] = 14000
-                    peta["rata2"] = peta[tahun_dipakai].mean(axis=1).map(lambda v: f"{v:.2f}%")
-
+                    matriks, dibuang = siapkan_matriks(df, tahun_dipakai)
+                    if len(matriks) <= k_peta:
+                        st.warning("Data lengkap belum cukup untuk membentuk klaster sebanyak itu.")
+                    else:
+                        hasil, indeks, var, _ = jalankan_kmeans(matriks, k_peta)
+                        nama = nama_klaster(k_peta)
+                        warna_map = dict(zip(nama, PALET[k_peta]))
+                        peta_blok = siapkan_peta_blok(
+                            batas_lampung, hasil, warna_map, "kategori",
+                            lambda b: f"Rata-rata stunting: {b[tahun_dipakai].mean():.2f}%"
+                        )
+                        layer = pdk.Layer(
+                            "GeoJsonLayer",
+                            data=peta_blok,
+                            pickable=True,
+                            stroked=True,
+                            filled=True,
+                            get_fill_color="properties.fill_color",
+                            get_line_color=[55, 65, 75, 230],
+                            line_width_min_pixels=1.2,
+                            get_line_width=80,
+                            auto_highlight=True,
+                            highlight_color=[255, 255, 255, 110],
+                        )
+                        st.pydeck_chart(
+                            pdk.Deck(
+                                layers=[layer],
+                                initial_view_state=pdk.ViewState(latitude=-4.9, longitude=105.1, zoom=7.1, pitch=0),
+                                tooltip={"html": "<b>{kabupaten_kota}</b><br/>Klaster: {kategori_peta}<br/>{nilai_peta}", "style": {"backgroundColor": "#222", "color": "white"}},
+                                map_style="https://basemaps.cartocdn.com/gl/positron-gl-style/style.json",
+                            ),
+                            use_container_width=True,
+                        )
+                        st.markdown(" **Legenda klaster:** " + " &nbsp; ".join(
+                            f"<span style='color:{warna_map[n]}'>■</span> {n}" for n in nama
+                        ), unsafe_allow_html=True)
+                        tabel = hasil[["kabupaten_kota", "kategori"] + list(tahun_dipakai)].copy()
+                        tabel["urut"] = tabel["kategori"].map({n: i for i, n in enumerate(nama)})
+                        tabel = tabel.sort_values(["urut", "kabupaten_kota"], ascending=[False, True]).drop(columns="urut")
+                        st.dataframe(tabel, use_container_width=True, hide_index=True)
+                        if dibuang:
+                            st.caption("Tidak diikutkan karena data tahun terpilih tidak lengkap: " + ", ".join(dibuang) + ".")
+                        st.caption("Warna mengisi seluruh area kabupaten/kota. Klik salah satu wilayah untuk melihat nama klaster dan rata-rata prevalensinya. Label klaster bersifat relatif terhadap data yang dipakai, bukan kategori resmi WHO atau pemerintah.")
+            else:
+                tahun_peta = st.selectbox("Pilih Tahun", sorted(df["tahun"].unique(), reverse=True))
+                peta = df[df["tahun"] == tahun_peta].copy()
+                if peta.empty:
+                    st.warning("Data untuk tahun tersebut belum tersedia.")
+                else:
+                    peta["kategori_who"] = peta["persentase"].map(kategori_who)
+                    warna_who = {
+                        "Sangat rendah": "#238B45",
+                        "Rendah": "#A1D99B",
+                        "Sedang": "#FEE08B",
+                        "Tinggi": "#FC8D59",
+                        "Sangat tinggi": "#D73027",
+                    }
+                    peta_blok = siapkan_peta_blok(
+                        batas_lampung, peta, warna_who, "kategori_who",
+                        lambda b: f"Prevalensi stunting: {float(b['persentase']):.2f}%"
+                    )
                     layer = pdk.Layer(
-                        "ScatterplotLayer",
-                        data=peta[["kabupaten_kota", "kategori", "rata2", "latitude", "longitude", "warna", "radius"]],
-                        get_position="[longitude, latitude]",
-                        get_fill_color="warna",
-                        get_radius="radius",
+                        "GeoJsonLayer",
+                        data=peta_blok,
                         pickable=True,
+                        stroked=True,
+                        filled=True,
+                        get_fill_color="properties.fill_color",
+                        get_line_color=[55, 65, 75, 230],
+                        line_width_min_pixels=1.2,
+                        get_line_width=80,
+                        auto_highlight=True,
+                        highlight_color=[255, 255, 255, 110],
                     )
                     st.pydeck_chart(
                         pdk.Deck(
                             layers=[layer],
-                            initial_view_state=pdk.ViewState(latitude=-4.9, longitude=105.1, zoom=7.2),
-                            tooltip={"text": "{kabupaten_kota}\nKlaster: {kategori}\nRata-rata stunting: {rata2}"},
+                            initial_view_state=pdk.ViewState(latitude=-4.9, longitude=105.1, zoom=7.1, pitch=0),
+                            tooltip={"html": "<b>{kabupaten_kota}</b><br/>Kategori WHO: {kategori_peta}<br/>{nilai_peta}", "style": {"backgroundColor": "#222", "color": "white"}},
+                            map_style="https://basemaps.cartocdn.com/gl/positron-gl-style/style.json",
                         ),
                         use_container_width=True,
                     )
-                    legenda = " &nbsp; ".join(
-                        f"<span style='color:{warna_map[n]}'>●</span> {n}" for n in nama
+                    st.markdown(" **Legenda kategori WHO:** " + " &nbsp; ".join(
+                        f"<span style='color:{warna_who[n]}'>■</span> {n}" for n in warna_who
+                    ), unsafe_allow_html=True)
+                    st.dataframe(
+                        peta[["kabupaten_kota", "tahun", "persentase", "kategori_who"]].sort_values("persentase", ascending=False),
+                        use_container_width=True, hide_index=True,
                     )
-                    st.markdown(legenda, unsafe_allow_html=True)
-                    tabel = hasil[["kabupaten_kota", "kategori"] + list(tahun_dipakai)].copy()
-                    tabel["urut"] = tabel["kategori"].map({n: i for i, n in enumerate(nama)})
-                    tabel = tabel.sort_values(["urut", "kabupaten_kota"], ascending=[False, True]).drop(columns="urut")
-                    st.dataframe(tabel, use_container_width=True, hide_index=True)
-                    if dibuang:
-                        st.caption("Tidak diikutkan karena data tahun terpilih tidak lengkap: " + ", ".join(dibuang) + ".")
-                    st.caption(
-                        "Label klaster bersifat relatif terhadap data yang dipakai (berdasarkan skor komposit z-score), "
-                        "bukan kategori resmi WHO atau pemerintah. Titik menunjukkan perkiraan pusat wilayah, "
-                        "bukan batas administrasi."
-                    )
-        else:
-            tahun_peta = st.selectbox("Pilih Tahun", sorted(df["tahun"].unique(), reverse=True))
-            peta = df[df["tahun"] == tahun_peta].copy()
-            peta["latitude"] = peta["kabupaten_kota"].map(lambda x: koord_ok(x, 0))
-            peta["longitude"] = peta["kabupaten_kota"].map(lambda x: koord_ok(x, 1))
-            peta = peta.dropna(subset=["latitude", "longitude"])
-
-            if peta.empty:
-                st.warning("Koordinat wilayah belum tersedia.")
-            else:
-                peta["warna"] = peta["persentase"].map(warna_titik)
-                peta["radius"] = 6000 + peta["persentase"] * 700
-                peta["label"] = peta["persentase"].map(lambda v: f"{v:.2f}%")
-
-                layer = pdk.Layer(
-                    "ScatterplotLayer",
-                    data=peta[["kabupaten_kota", "label", "kategori_who", "latitude", "longitude", "warna", "radius"]],
-                    get_position="[longitude, latitude]",
-                    get_fill_color="warna",
-                    get_radius="radius",
-                    pickable=True,
-                )
-                st.pydeck_chart(
-                    pdk.Deck(
-                        layers=[layer],
-                        initial_view_state=pdk.ViewState(latitude=-4.9, longitude=105.1, zoom=7.2),
-                        tooltip={"text": "{kabupaten_kota}\nStunting: {label}\nKategori WHO: {kategori_who}"},
-                    ),
-                    use_container_width=True,
-                )
-                st.markdown(
-                    "🟢 < 10% &nbsp; 🟡 10–<20% &nbsp; 🟠 20–<30% &nbsp; 🔴 ≥ 30% "
-                    "&nbsp;(ukuran titik mengikuti besar persentase)"
-                )
-                st.dataframe(
-                    peta[["kabupaten_kota", "tahun", "persentase", "kategori_who"]].sort_values("persentase", ascending=False),
-                    use_container_width=True, hide_index=True,
-                )
-                st.caption(
-                    "Warna di mode ini mengikuti ambang prevalensi WHO untuk satu tahun, sehingga bisa berbeda dari "
-                    "pengelompokan K-Means yang memakai pola beberapa tahun. Titik menunjukkan perkiraan pusat wilayah."
-                )
+                    st.caption("Warna mengisi seluruh area kabupaten/kota. Klik salah satu wilayah untuk melihat persentase dan kategori WHO. Batas wilayah digunakan untuk visualisasi, bukan acuan hukum administrasi.")
+            st.caption("Sumber batas administrasi: Indonesia-GeoJSON, https://github.com/AlfianAliM/Indonesia-GeoJSON (lisensi MIT). Peta memerlukan koneksi internet untuk mengambil data batas dan menampilkan basemap.")
 
 # =====================================
 # 7. K-MEANS
