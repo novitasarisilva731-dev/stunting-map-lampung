@@ -13,7 +13,11 @@ from sklearn.metrics import (
     calinski_harabasz_score,
     davies_bouldin_score,
     silhouette_score,
+    mean_absolute_error,
+    mean_squared_error,
+    r2_score,
 )
+from sklearn.linear_model import LinearRegression
 from sklearn.preprocessing import StandardScaler
 
 # =====================================
@@ -256,6 +260,78 @@ def tafsir_silhouette(s):
     if s > 0.25:
         return "struktur lemah"
     return "struktur tidak substansial"
+
+
+
+
+# ---------- Forecast prevalensi stunting ----------
+def analisis_forecast(data):
+    """
+    Evaluasi kronologis: data sebelum tahun terakhir untuk training,
+    tahun terakhir untuk testing, lalu model dilatih ulang untuk forecast
+    satu tahun setelah data terakhir.
+    """
+    pivot = data.pivot_table(
+        index="kabupaten_kota", columns="tahun", values="persentase", aggfunc="mean"
+    ).sort_index(axis=1)
+    tahun = sorted(int(t) for t in pivot.columns)
+    if len(tahun) < 4:
+        return None
+
+    tahun_uji = tahun[-1]
+    tahun_latih = tahun[:-1]
+    aktual_uji, prediksi_uji = [], []
+    aktual_latih, prediksi_latih = [], []
+    hasil_forecast = []
+
+    for wilayah, baris in pivot.iterrows():
+        tersedia = baris.dropna()
+        data_latih = tersedia[tersedia.index.isin(tahun_latih)]
+        if len(data_latih) < 3:
+            continue
+
+        X_latih = np.array(data_latih.index, dtype=float).reshape(-1, 1)
+        y_latih = data_latih.values.astype(float)
+        model = LinearRegression().fit(X_latih, y_latih)
+
+        pred_latih = model.predict(X_latih)
+        aktual_latih.extend(y_latih.tolist())
+        prediksi_latih.extend(pred_latih.tolist())
+
+        if tahun_uji in tersedia.index:
+            y_uji = float(tersedia.loc[tahun_uji])
+            pred_uji = float(model.predict(np.array([[tahun_uji]], dtype=float))[0])
+            aktual_uji.append(y_uji)
+            prediksi_uji.append(pred_uji)
+
+        # Latih ulang menggunakan seluruh tahun yang tersedia untuk forecast.
+        X_semua = np.array(tersedia.index, dtype=float).reshape(-1, 1)
+        y_semua = tersedia.values.astype(float)
+        model_akhir = LinearRegression().fit(X_semua, y_semua)
+        tahun_forecast = max(tahun) + 1
+        nilai_forecast = float(model_akhir.predict(np.array([[tahun_forecast]], dtype=float))[0])
+        hasil_forecast.append({
+            "Kabupaten/Kota": wilayah,
+            "Tahun forecast": tahun_forecast,
+            "Forecast stunting (%)": float(np.clip(nilai_forecast, 0, 100)),
+            "Data terakhir (%)": float(y_semua[-1]),
+        })
+
+    if len(aktual_uji) < 2 or not hasil_forecast:
+        return None
+
+    metrik = {
+        "train_mae": mean_absolute_error(aktual_latih, prediksi_latih),
+        "train_rmse": np.sqrt(mean_squared_error(aktual_latih, prediksi_latih)),
+        "test_mae": mean_absolute_error(aktual_uji, prediksi_uji),
+        "test_rmse": np.sqrt(mean_squared_error(aktual_uji, prediksi_uji)),
+        "test_r2": r2_score(aktual_uji, prediksi_uji),
+        "tahun_latih": tahun_latih,
+        "tahun_uji": tahun_uji,
+    }
+    return metrik, pd.DataFrame(hasil_forecast), pd.DataFrame({
+        "Aktual": aktual_uji, "Prediksi": prediksi_uji
+    })
 
 
 # Tabel tinggi/panjang badan menurut umur (TB/U atau PB/U), satuan cm.
@@ -742,8 +818,9 @@ elif menu == "Hasil K-Means":
                 warna_map = dict(zip(nama, PALET[k]))
                 skala_warna = alt.Scale(domain=nama, range=PALET[k])
 
-                tab_k, tab_hasil, tab_eval = st.tabs(
-                    ["1️⃣ Penentuan k", "2️⃣ Hasil dan profil klaster", "3️⃣ Evaluasi klaster"]
+                tab_k, tab_hasil, tab_eval, tab_forecast = st.tabs(
+                    ["1️⃣ Penentuan k", "2️⃣ Hasil dan profil klaster",
+                     "3️⃣ Evaluasi klaster", "4️⃣ Forecast Stunting"]
                 )
 
                 # ---- Penentuan k ----
@@ -751,9 +828,14 @@ elif menu == "Hasil K-Means":
                     st.subheader("Elbow Method dan Silhouette Coefficient")
                     k_terbaik = int(tabel_k.loc[tabel_k["silhouette"].idxmax(), "k"])
                     st.write(
-                        f"Silhouette tertinggi pada **k = {k_terbaik}** "
-                        f"({tabel_k['silhouette'].max():.3f}). "
-                        f"Saat ini k yang dipakai: **{k}**."
+                        f"Rekomendasi jumlah klaster berdasarkan nilai Silhouette tertinggi adalah "
+                        f"**k = {k_terbaik}** ({tabel_k['silhouette'].max():.3f}). "
+                        f"Saat ini model menggunakan **k = {k}**."
+                    )
+                    st.caption(
+                        "Penentuan k dilakukan dengan membandingkan penurunan Inertia pada Elbow "
+                        "dan nilai Silhouette. Silhouette tertinggi menjadi rekomendasi numerik; "
+                        "bentuk kurva Elbow digunakan sebagai pemeriksaan pendukung."
                     )
                     g1, g2 = st.columns(2)
                     with g1:
@@ -866,6 +948,73 @@ elif menu == "Hasil K-Means":
                         f"{N_INIT} kali inisialisasi acak, random_state = {SEED}. "
                         "Data 2023 berasal dari SKI sedangkan tahun lain dari SSGI, sehingga hasil perlu ditafsirkan hati-hati."
                     )
+
+
+                # ---- Forecast: analisis prediksi terpisah dari K-Means ----
+                with tab_forecast:
+                    st.subheader("Forecast prevalensi stunting")
+                    st.write(
+                        "Bagian ini menggunakan regresi linear berdasarkan urutan tahun. "
+                        "Forecast merupakan analisis prediksi dan terpisah dari proses clustering K-Means."
+                    )
+                    hasil_prediksi = analisis_forecast(df)
+                    if hasil_prediksi is None:
+                        st.warning(
+                            "Forecast belum dapat dihitung. Diperlukan minimal empat tahun data "
+                            "dan sedikitnya dua wilayah yang memiliki minimal tiga tahun data training "
+                            "serta data pada tahun testing."
+                        )
+                    else:
+                        met, tabel_forecast, _ = hasil_prediksi
+                        st.markdown("**1. Error data training**")
+                        a1, a2 = st.columns(2)
+                        a1.metric("MAE Training", f"{met['train_mae']:.3f} poin persentase")
+                        a2.metric("RMSE Training", f"{met['train_rmse']:.3f} poin persentase")
+                        st.caption(
+                            f"Model dilatih menggunakan data tahun {', '.join(map(str, met['tahun_latih']))}."
+                        )
+
+                        st.markdown("**2. Error data testing**")
+                        b1, b2 = st.columns(2)
+                        b1.metric("MAE Testing", f"{met['test_mae']:.3f} poin persentase")
+                        b2.metric("RMSE Testing", f"{met['test_rmse']:.3f} poin persentase")
+                        st.caption(
+                            f"Pengujian menggunakan tahun {met['tahun_uji']} yang tidak disertakan "
+                            "dalam proses training."
+                        )
+
+                        st.markdown("**3. Koefisien determinasi (R²) testing**")
+                        st.metric("R² Testing", f"{met['test_r2']:.3f}")
+                        st.caption(
+                            "R² menunjukkan seberapa baik prediksi menjelaskan variasi data testing. "
+                            "Nilai dapat negatif jika prediksi lebih buruk daripada menggunakan rata-rata aktual."
+                        )
+
+                        st.markdown("**4. Hasil forecast**")
+                        tahun_target = int(tabel_forecast["Tahun forecast"].iloc[0])
+                        st.write(f"Perkiraan prevalensi untuk tahun **{tahun_target}**:")
+                        st.dataframe(
+                            tabel_forecast.sort_values("Forecast stunting (%)", ascending=False)
+                            .round({"Forecast stunting (%)": 2, "Data terakhir (%)": 2}),
+                            use_container_width=True, hide_index=True
+                        )
+                        chart_forecast = alt.Chart(tabel_forecast).mark_bar().encode(
+                            x=alt.X("Forecast stunting (%):Q", title="Forecast stunting (%)"),
+                            y=alt.Y("Kabupaten/Kota:N", sort="-x", title=None),
+                            tooltip=["Kabupaten/Kota", "Forecast stunting (%)", "Data terakhir (%)"]
+                        ).properties(height=430)
+                        st.altair_chart(chart_forecast, use_container_width=True)
+                        st.download_button(
+                            "⬇️ Unduh hasil forecast (CSV)",
+                            tabel_forecast.to_csv(index=False).encode("utf-8"),
+                            f"forecast_stunting_{tahun_target}.csv", "text/csv"
+                        )
+                        st.warning(
+                            "Catatan: jumlah data tahunan masih terbatas. Tahun 2023 berasal dari SKI, "
+                            "sedangkan tahun lainnya berasal dari SSGI. Karena perbedaan survei dan "
+                            "keterbatasan jumlah tahun, hasil forecast bersifat estimasi awal, bukan "
+                            "angka resmi atau kepastian kondisi tahun berikutnya."
+                        )
 
 # =====================================
 # 8. KALKULATOR PERTUMBUHAN
@@ -1120,3 +1269,4 @@ elif menu == "Informasi Stunting":
 # =====================================
 st.sidebar.divider()
 st.sidebar.caption("Portal Informasi Stunting Provinsi Lampung")
+
